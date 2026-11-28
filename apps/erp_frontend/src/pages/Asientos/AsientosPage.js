@@ -25,6 +25,46 @@ const FILTROS_INICIALES = {
   num_comprob_min:'', num_comprob_max:'', doc_ref:'', doc_soporte:'', observacion:'',
 };
 
+// Anchos de la tabla de asientos (px). Las columnas fijas no cambian y el
+// sobrante se reparte entre Cuenta 1, Cuenta 2, Observación, Débitos y Créditos.
+const ANCHOS_FIJOS = 472; // 70 + 64 + 60 + 70 + 100 + 108
+const ANCHO_MIN_TABLA = 892;
+const PESOS_FLEX = [0.24, 0.24, 0.22, 0.15, 0.15];
+const MIN_FLEX = [95, 95, 90, 70, 70];
+
+function calcularAnchosTabla(anchoDisponible) {
+  const ancho = Math.max(Math.round(anchoDisponible) || ANCHO_MIN_TABLA, ANCHO_MIN_TABLA);
+  const restante = ancho - ANCHOS_FIJOS;
+  const flex = PESOS_FLEX.map((peso, i) =>
+    Math.max(MIN_FLEX[i], Math.round(restante * peso)));
+
+  // Si los mínimos empujan el total por encima del espacio, se quita el exceso
+  // a las columnas que todavía tienen margen sobre su mínimo.
+  let exceso = flex.reduce((sum, w) => sum + w, 0) - restante;
+  while (exceso > 0) {
+    const reducibles = flex
+      .map((w, i) => ({ i, espacio: w - MIN_FLEX[i] }))
+      .filter((x) => x.espacio > 0);
+    if (!reducibles.length) break;
+    const totalReducible = reducibles.reduce((sum, x) => sum + x.espacio, 0);
+    reducibles.forEach(({ i, espacio }) => {
+      const quitar = Math.min(
+        espacio,
+        Math.max(1, Math.round(exceso * espacio / totalReducible)),
+      );
+      flex[i] -= quitar;
+      exceso -= quitar;
+    });
+  }
+
+  // Ajuste de redondeo: el total debe coincidir exactamente con el ancho dado.
+  const falta = restante - flex.reduce((sum, w) => sum + w, 0);
+  if (falta > 0) flex[0] += falta;
+
+  const px = [70, 64, 60, flex[0], flex[1], flex[2], 70, flex[3], flex[4], 100, 108];
+  return { px, total: px.reduce((sum, w) => sum + w, 0) };
+}
+
 export default function AsientosPage() {
   const { hasControl } = useAuth();
   const buscador       = useBuscador();
@@ -52,11 +92,30 @@ export default function AsientosPage() {
   const [anular,    setAnular]    = useState({ show:false, cod_comprob:'', num_comprob:'', ok:'', loading:false });
   const [eliminar,  setEliminar]  = useState({ show:false, cod_comprob:'', num_comprob:'', ok:'', loading:false });
   const [filaActiva, setFilaActiva] = useState(-1);
+  const [anchosTabla, setAnchosTabla] = useState(() => calcularAnchosTabla(1000));
   const tbodyRef = useRef(null);
+  const tablaWrapRef = useRef(null);
   const { canAdd, canDel, canAnular } = usePerm(window.location.pathname);
   const navigate = useNavigate();
 
   useEffect(() => { setFilaActiva(-1); }, [asientos]);
+
+  // Recalcular los anchos de las columnas flexibles cuando cambia el contenedor.
+  useEffect(() => {
+    const el = tablaWrapRef.current;
+    if (!el || loading) return undefined;
+    const actualizar = () => setAnchosTabla(calcularAnchosTabla(el.clientWidth));
+    actualizar();
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(actualizar)
+      : null;
+    if (observer) observer.observe(el);
+    window.addEventListener('resize', actualizar);
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener('resize', actualizar);
+    };
+  }, [loading]);
 
   useEffect(() => {
     getComprobantes().then(r => setOpciones(o => ({ ...o, comprobantes:r.data.results || r.data }))).catch(()=>{});
@@ -237,6 +296,10 @@ export default function AsientosPage() {
   const duplicarLinea = (l) => {
     const e = edits[l.id];
     if (!e) return;
+    if (l.editable === false) {
+      toast.error('No puede duplicar un renglón restringido para su rol.');
+      return;
+    }
     const lineas = [...detalle.lineas];
     const idx = lineas.findIndex(li => li.id === l.id);
     if (idx < 0) return;
@@ -291,6 +354,11 @@ export default function AsientosPage() {
     const idx = detalle.lineas.findIndex(l => l.id === id);
     const destino = idx + delta;
     if (idx < 0 || destino < 0 || destino >= detalle.lineas.length) return;
+    if (detalle.lineas[idx].editable === false ||
+        detalle.lineas[destino].editable === false) {
+      toast.error('No puede reordenar renglones restringidos para su rol.');
+      return;
+    }
     const idA = detalle.lineas[idx].id;
     const idB = detalle.lineas[destino].id;
     setEdits(m => {
@@ -337,6 +405,10 @@ export default function AsientosPage() {
   const guardarLinea = async (l) => {
     const e = edits[l.id];
     if (!e) return;
+    if (l.editable === false) {
+      toast.error('Este renglón no es editable con su rol (dato restringido).');
+      return;
+    }
     setEditSaving(l.id);
     try {
       if (esNueva(l)) {
@@ -407,7 +479,7 @@ export default function AsientosPage() {
     const lineas = detalle.lineas;
     if (!lineas || lineas.length === 0) return;
     const l0 = lineas[0];
-    const existentes = lineas.filter(l => !esNueva(l));
+    const existentes = lineas.filter(l => !esNueva(l) && l.editable !== false);
     const nuevas = lineas.filter(l => esNueva(l));
     setEditSaving('todos');
     try {
@@ -452,7 +524,7 @@ export default function AsientosPage() {
           vr_creditos:  e.vr_creditos === '' ? 0 : e.vr_creditos,
         });
       }
-      toast.success(`Guardadas ${lineas.length} línea(s)`);
+      toast.success(`Guardadas ${existentes.length + nuevas.length} línea(s)`);
       const r = await getMovimiento({ cod_comprob: l0.cod_comprob, num_comprob: l0.num_comprob });
       setDetalle(d => ({ ...d, lineas: r.data, fecha: r.data[0]?.fecha || d.fecha }));
       setEdits(nuevoEdits(r.data));
@@ -493,13 +565,12 @@ export default function AsientosPage() {
     });
   };
 
-  const Encabezado = ({ campo, children, className, style, compact }) => {
+  const Encabezado = ({ campo, children, className, style }) => {
     const activo = orden.campo === campo;
     return (
       <th className={`${className || ''} ${activo ? 'text-primary' : ''}`}
         style={{
           cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap',
-          ...(compact ? { fontSize: 9, letterSpacing: 0 } : {}),
           ...style,
         }}
         onClick={() => handleOrden(campo)}>
@@ -655,31 +726,45 @@ export default function AsientosPage() {
         <div className="card border-0 shadow-sm">
           {loading ? <div className="p-4"><Spinner /></div> : (
             <>
-              <div className="table-responsive" style={{maxHeight:'65vh', overflowY:'auto'}}>
-                <table className="table table-sm mb-0 tabla-asientos">
+              <div className="table-responsive" ref={tablaWrapRef} style={{maxHeight:'65vh', overflowY:'auto'}}>
+                <table className="table table-sm mb-0 tabla-asientos" style={{width:anchosTabla.total}}>
+                  <colgroup>
+                    <col className="col-comp"   style={{width:anchosTabla.px[0]}} />
+                    <col className="col-num"    style={{width:anchosTabla.px[1]}} />
+                    <col className="col-fecha"  style={{width:anchosTabla.px[2]}} />
+                    <col className="col-cta1"   style={{width:anchosTabla.px[3]}} />
+                    <col className="col-cta2"   style={{width:anchosTabla.px[4]}} />
+                    <col className="col-obs"    style={{width:anchosTabla.px[5]}} />
+                    <col className="col-lineas" style={{width:anchosTabla.px[6]}} />
+                    <col className="col-deb"    style={{width:anchosTabla.px[7]}} />
+                    <col className="col-cre"    style={{width:anchosTabla.px[8]}} />
+                    <col className="col-dif"    style={{width:anchosTabla.px[9]}} />
+                    <col className="col-acc"    style={{width:anchosTabla.px[10]}} />
+                  </colgroup>
                   <thead className="table-dark" style={{position:'sticky', top:0, zIndex:1}}>
                     <tr>
-                      <Encabezado campo="cod_comprob" compact style={{width:70}}>Comprob</Encabezado>
-                      <Encabezado campo="num_comprob" compact style={{width:64}}>Número</Encabezado>
+                      <Encabezado campo="cod_comprob">Comprob</Encabezado>
+                      <Encabezado campo="num_comprob">Número</Encabezado>
                       <Encabezado campo="fecha">Fecha</Encabezado>
-                      <th style={{width:150}} title="Cuenta del primer renglón y descripción (15 caracteres)">
-                        Cuenta 1 + desc.
+                      <th title="Cuenta del primer renglón y descripción (15 caracteres)">
+                        Cuenta 1
                       </th>
-                      <th style={{width:150}} title="Cuenta del segundo renglón y descripción (15 caracteres)">
-                        Cuenta 2 + Desc.
+                      <th title="Cuenta del segundo renglón y descripción (15 caracteres)">
+                        Cuenta 2
                       </th>
-                      <Encabezado campo="num_lineas" compact className="text-center" style={{width:70}}>Nº líneas</Encabezado>
+                      <th title="Observación del primer renglón">Observación</th>
+                      <Encabezado campo="num_lineas" className="text-center">Nº líneas</Encabezado>
                       <Encabezado campo="total_debitos" className="text-end">Débitos</Encabezado>
                       <Encabezado campo="total_creditos" className="text-end">Créditos</Encabezado>
                       <Encabezado campo="diferencia" className="text-end">Diferencia</Encabezado>
-                      <th className="text-center">Acciones</th>
+                      <th className="text-center actions-col">Acciones</th>
                     </tr>
                   </thead>
                   <tbody ref={tbodyRef} tabIndex={0} onKeyDown={moverFila}
                     onFocus={() => setFilaActiva(f => f < 0 && asientos.length ? 0 : f)}
                     style={{ outline: 'none' }}>
                     {asientos.length === 0 && (
-                      <tr><td colSpan={10} className="text-center text-muted py-4">
+                      <tr><td colSpan={11} className="text-center text-muted py-4">
                         Sin movimientos para los filtros seleccionados
                       </td></tr>
                     )}
@@ -692,6 +777,7 @@ export default function AsientosPage() {
                       const cta2 = a.cuenta2
                         ? `${a.cuenta2} ${(a.cuenta2_desc || '').slice(0,15)}`.trim()
                         : '';
+                      const obs = a.observacion1 || '';
                       return (
                       <tr key={`${a.cod_comprob}-${a.num_comprob}`}
                           data-fila={idx}
@@ -700,9 +786,10 @@ export default function AsientosPage() {
                           onClick={() => setFilaActiva(idx)}>
                         <td><code className="small">{a.cod_comprob}</code></td>
                         <td className="small">{a.num_comprob}</td>
-                        <td className="small">{formatDate(a.fecha)}</td>
-                        <td className="small" title={cta1}>{cta1 || '—'}</td>
-                        <td className="small font-monospace" title={cta2}>{cta2 || '—'}</td>
+                        <td className="small fecha-cell">{formatDate(a.fecha)}</td>
+                        <td className="small cuenta-cell" title={cta1}>{cta1 || '—'}</td>
+                        <td className="small font-monospace cuenta-cell" title={cta2}>{cta2 || '—'}</td>
+                        <td className="small" title={obs}><span className="obs-text">{obs || '—'}</span></td>
                         <td className="text-center small">{a.num_lineas}</td>
                         <td className="text-end small">{formatMoney(a.total_debitos)}</td>
                         <td className="text-end small">{formatMoney(a.total_creditos)}</td>
@@ -719,21 +806,26 @@ export default function AsientosPage() {
                             </span>
                           )}
                         </td>
-                        <td className="text-center">
+                        <td className="text-center actions-col">
                           <div className="btn-group btn-group-sm">
                             <button className="btn btn-outline-primary"
                               onClick={() => handleVer(a)} title="Ver detalle">
                               <i className="bi bi-eye"></i>
                             </button>
                             <button className="btn btn-outline-danger"
-                              disabled={!canDel}
-                              onClick={() => abrirEliminar(a)} title="Eliminar">
+                              disabled={!canDel || a.editable === false}
+                              onClick={() => abrirEliminar(a)}
+                              title={a.editable === false
+                                ? 'No puede eliminar: contiene datos restringidos para su rol'
+                                : 'Eliminar'}>
                               <i className="bi bi-trash"></i>
                             </button>
                             <button className="btn btn-outline-warning"
-                              disabled={!canAnular}
+                              disabled={!canAnular || a.editable === false}
                               onClick={() => setAnular({ show:true, cod_comprob:a.cod_comprob, num_comprob:a.num_comprob, ok:'', loading:false })}
-                              title="Anular">
+                              title={a.editable === false
+                                ? 'No puede anular: contiene datos restringidos para su rol'
+                                : 'Anular'}>
                               <i className="bi bi-slash-circle"></i>
                             </button>
                           </div>
@@ -775,6 +867,11 @@ export default function AsientosPage() {
                 <h6 className="modal-title">
                   <i className="bi bi-journal-text me-2 text-success"></i>
                   Movimiento {detalle.titulo}
+                  {detalle.lineas.some(l => l.editable === false) && (
+                    <span className="badge bg-warning text-dark ms-2 small">
+                      <i className="bi bi-lock me-1"></i>Con renglones de solo lectura
+                    </span>
+                  )}
                   {!editando && detalle.fecha && (
                     <span className="text-muted ms-2 small">· Fecha del documento: {formatDate(detalle.fecha)}</span>
                   )}
@@ -876,10 +973,17 @@ export default function AsientosPage() {
                         )}
                         {detalle.lineas.map(l => {
                           const e = edits[l.id];
-                          const ed = editando && e;
+                          const bloqueada = l.editable === false;
+                          const ed = editando && e && !bloqueada;
                           return (
-                            <tr key={l.id}>
-                              <td className="text-center small">{l.item_comprob}</td>
+                            <tr key={l.id} title={bloqueada
+                              ? 'Renglon de solo lectura: contiene un dato no permitido para su rol'
+                              : undefined}>
+                              <td className="text-center small">
+                                {l.item_comprob}
+                                {bloqueada && <i className="bi bi-lock ms-1 text-warning-emphasis"
+                                  title="Solo lectura para su rol"></i>}
+                              </td>
                               <td>
                                 {ed ? (
                                   <div className="input-group input-group-sm">
@@ -969,7 +1073,7 @@ export default function AsientosPage() {
                                     onChange={ev => setEdit(l.id, 'vr_creditos', ev.target.value)} />
                                 ) : (l.vr_creditos ? formatMoney(l.vr_creditos) : '')}
                               </td>
-                              {editando && hasControl('guardar_renglon') && (
+                              {editando && hasControl('guardar_renglon') && !bloqueada && (
                                 <td className="text-center">
                                   <div className="d-flex justify-content-center gap-1">
                                     <button className="btn btn-primary btn-sm"
@@ -999,6 +1103,13 @@ export default function AsientosPage() {
                                       </button>
                                     </div>
                                   </div>
+                                </td>
+                              )}
+                              {editando && bloqueada && (
+                                <td className="text-center">
+                                  <span className="text-muted small">
+                                    <i className="bi bi-lock me-1"></i>Solo lectura
+                                  </span>
                                 </td>
                               )}
                             </tr>

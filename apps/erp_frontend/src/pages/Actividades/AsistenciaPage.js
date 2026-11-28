@@ -22,6 +22,30 @@ const FORM_VACIO = {
   visitas: 0, ninos: 0, online: 0, tema_predicacion: '', comentarios: '',
 };
 
+const COLUMNAS_LINEAS = [
+  { value: 'creyentes', label: 'Creyentes' },
+  { value: 'simpatizantes', label: 'Simpatizantes' },
+  { value: 'visitas', label: 'Visitas' },
+  { value: 'subtotal', label: 'Subtotal' },
+  { value: 'ninos', label: 'Niños' },
+  { value: 'online', label: 'Online' },
+  { value: 'total', label: 'Total' },
+];
+
+// Color único por serie para distinguir columnas de una misma congregación
+// y congregaciones de una misma columna, sin usar trazos discontinuos.
+const colorSerieLineas = (i) => `hsl(${Math.round((i * 137.508) % 360)}, 65%, 45%)`;
+
+const etiquetaColumnaLineas = (campo) =>
+  COLUMNAS_LINEAS.find(c => c.value === campo)?.label || campo;
+
+const valorColumnaLineas = (a, campo) => {
+  if (campo === 'subtotal') {
+    return (a.creyentes || 0) + (a.simpatizantes || 0) + (a.visitas || 0);
+  }
+  return a[campo] || 0;
+};
+
 export default function AsistenciaPage() {
   const { canAdd, canEdit, canDel } = usePerm(window.location.pathname);
 
@@ -48,7 +72,7 @@ export default function AsistenciaPage() {
   const [selectorCong, setSelectorCong] = useState(false);
   const [modalGrafico, setModalGrafico] = useState(false);
   const [tipoGrafico, setTipoGrafico] = useState('barras');
-  const [modoGrafico, setModoGrafico] = useState('totales');
+  const [columnasLineas, setColumnasLineas] = useState(['subtotal']);
   const [datosGraficoLista, setDatosGraficoLista] = useState([]);
 
   const buildBaseParams = useCallback(() => {
@@ -206,33 +230,103 @@ export default function AsistenciaPage() {
     return Object.values(map).sort((a, b) => a.nombre.localeCompare(b.nombre));
   }, [datosGraficoLista]);
 
-  const datosGrafico = useMemo(() => {
-    if (modoGrafico === 'totales') return datosGraficoBase;
-    return datosGraficoBase.map(d => ({
-      ...d,
-      creyentes: d.registros ? Math.round(d.creyentes / d.registros) : 0,
-      simpatizantes: d.registros ? Math.round(d.simpatizantes / d.registros) : 0,
-      visitas: d.registros ? Math.round(d.visitas / d.registros) : 0,
-      ninos: d.registros ? Math.round(d.ninos / d.registros) : 0,
-      online: d.registros ? Math.round(d.online / d.registros) : 0,
-    }));
-  }, [datosGraficoBase, modoGrafico]);
+  // Barras y circular siempre trabajan con promedios por registro.
+  const datosGrafico = useMemo(() => datosGraficoBase.map(d => ({
+    ...d,
+    creyentes: d.registros ? Math.round(d.creyentes / d.registros) : 0,
+    simpatizantes: d.registros ? Math.round(d.simpatizantes / d.registros) : 0,
+    visitas: d.registros ? Math.round(d.visitas / d.registros) : 0,
+    ninos: d.registros ? Math.round(d.ninos / d.registros) : 0,
+    online: d.registros ? Math.round(d.online / d.registros) : 0,
+  })), [datosGraficoBase]);
 
   const datosCircular = useMemo(() => {
     const totalRegistros = datosGraficoBase.reduce((a, d) => a + d.registros, 0);
     const promedio = (campo) => totalRegistros ? Math.round(datosGraficoBase.reduce((a, d) => a + d[campo], 0) / totalRegistros) : 0;
-    const total = (campo) => datosGraficoBase.reduce((a, d) => a + d[campo], 0);
-    const valor = modoGrafico === 'promedios' ? promedio : total;
     return [
-      { name: 'Creyentes', value: valor('creyentes'), color: COLORES[0] },
-      { name: 'Simpatizantes', value: valor('simpatizantes'), color: COLORES[1] },
-      { name: 'Visitas', value: valor('visitas'), color: COLORES[2] },
-      { name: 'Niños', value: valor('ninos'), color: COLORES[3] },
-      { name: 'OnLine', value: valor('online'), color: COLORES[4] },
+      { name: 'Creyentes', value: promedio('creyentes'), color: COLORES[0] },
+      { name: 'Simpatizantes', value: promedio('simpatizantes'), color: COLORES[1] },
+      { name: 'Visitas', value: promedio('visitas'), color: COLORES[2] },
+      { name: 'Niños', value: promedio('ninos'), color: COLORES[3] },
+      { name: 'OnLine', value: promedio('online'), color: COLORES[4] },
     ].filter(d => d.value > 0);
-  }, [datosGraficoBase, modoGrafico]);
+  }, [datosGraficoBase]);
+
+  // Serie temporal para el gráfico de líneas: una línea por congregación que
+  // une únicamente las fechas con registros, sin caer a cero en los huecos.
+  const datosLineas = useMemo(() => {
+    const campos = columnasLineas.length
+      ? columnasLineas
+      : COLUMNAS_LINEAS.map(c => c.value);
+    const acumulado = {};
+    const vistos = new Set();
+    datosGraficoLista.forEach(a => {
+      const fecha = a.fecha ? String(a.fecha).slice(0, 10) : '';
+      if (!fecha || !a.congregacion) return;
+      vistos.add(a.congregacion);
+      campos.forEach(campo => {
+        const clave = `${fecha}|${a.congregacion}|${campo}`;
+        acumulado[clave] = (acumulado[clave] || 0) + valorColumnaLineas(a, campo);
+      });
+    });
+
+    const codigos = (filtros.congregaciones.length
+      ? [...filtros.congregaciones]
+      : [...vistos]).sort((a, b) => nombreCongregacion(a).localeCompare(nombreCongregacion(b)));
+
+    const fechas = [...new Set(datosGraficoLista
+      .map(a => a.fecha ? String(a.fecha).slice(0, 10) : '')
+      .filter(Boolean))].sort();
+
+    const series = [];
+    campos.forEach(campo => {
+      codigos.forEach(codigo => {
+        series.push({
+          key: `${codigo}|${campo}`,
+          codigo,
+          campo,
+          color: colorSerieLineas(series.length),
+          name: `${nombreCongregacion(codigo)} · ${etiquetaColumnaLineas(campo)}`,
+        });
+      });
+    });
+
+    const filas = fechas.map(fecha => {
+      const fila = { fecha };
+      series.forEach(s => {
+        const clave = `${fecha}|${s.codigo}|${s.campo}`;
+        fila[s.key] = Object.prototype.hasOwnProperty.call(acumulado, clave) ? acumulado[clave] : null;
+      });
+      return fila;
+    });
+    return { series, filas, codigos };
+  }, [datosGraficoLista, columnasLineas, filtros]);
 
   const renderGrafico = () => {
+    if (tipoGrafico === 'lineas') {
+      if (datosLineas.filas.length === 0) {
+        return <p className="text-muted text-center py-5">No hay datos para graficar.</p>;
+      }
+      return (
+        <ResponsiveContainer width="100%" height={420}>
+          <LineChart data={datosLineas.filas} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis dataKey="fecha" tick={{ fontSize: 11 }}
+              tickFormatter={f => f.slice(5)}
+              interval={datosLineas.filas.length > 20 ? Math.floor(datosLineas.filas.length / 12) : 0} />
+            <YAxis />
+            <Tooltip />
+            <Legend />
+            {datosLineas.series.map(s => (
+              <Line key={s.key} type="linear" dataKey={s.key}
+                name={s.name}
+                stroke={s.color} strokeWidth={2} dot={false} connectNulls
+                isAnimationActive={false} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      );
+    }
     if (datosGrafico.length === 0) return <p className="text-muted text-center py-5">No hay datos para graficar.</p>;
     if (tipoGrafico === 'circular') {
       return (
@@ -244,24 +338,6 @@ export default function AsistenciaPage() {
             <Tooltip />
             <Legend />
           </PieChart>
-        </ResponsiveContainer>
-      );
-    }
-    if (tipoGrafico === 'lineas') {
-      return (
-        <ResponsiveContainer width="100%" height={420}>
-          <LineChart data={datosGrafico} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="nombre" tick={{ fontSize: 12 }} interval={0} angle={datosGrafico.length > 6 ? -30 : 0} textAnchor={datosGrafico.length > 6 ? 'end' : 'middle'} height={datosGrafico.length > 6 ? 70 : 30} />
-            <YAxis />
-            <Tooltip />
-            <Legend />
-            <Line type="monotone" dataKey="creyentes" stroke={COLORES[0]} strokeWidth={2} />
-            <Line type="monotone" dataKey="simpatizantes" stroke={COLORES[1]} strokeWidth={2} />
-            <Line type="monotone" dataKey="visitas" stroke={COLORES[2]} strokeWidth={2} />
-            <Line type="monotone" dataKey="ninos" stroke={COLORES[3]} strokeWidth={2} />
-            <Line type="monotone" dataKey="online" stroke={COLORES[4]} strokeWidth={2} />
-          </LineChart>
         </ResponsiveContainer>
       );
     }
@@ -523,18 +599,26 @@ export default function AsistenciaPage() {
                       <option value="circular">Circular</option>
                     </select>
                   </div>
-                  <div className="col-md-3">
-                    <label className="form-label small fw-semibold">Modo</label>
-                    <select className="form-select form-select-sm" value={modoGrafico}
-                      onChange={e => setModoGrafico(e.target.value)}>
-                      <option value="totales">Totales</option>
-                      <option value="promedios">Promedios</option>
-                    </select>
-                  </div>
-                  <div className="col-md-6 d-flex align-items-end">
+                  {tipoGrafico === 'lineas' && (
+                    <div className="col-md-3">
+                      <label className="form-label small fw-semibold">Columna</label>
+                      <MultiSelect
+                        options={COLUMNAS_LINEAS}
+                        value={columnasLineas}
+                        onChange={setColumnasLineas}
+                        getKey={c => c.value}
+                        getLabel={c => c.label}
+                        placeholder="Todas"
+                      />
+                    </div>
+                  )}
+                  <div className={`${tipoGrafico === 'lineas' ? 'col-md-6' : 'col-md-9'} d-flex align-items-end`}>
                     <small className="text-muted">
-                      Congregaciones graficadas: <strong>{datosGrafico.length}</strong>
-                      {modoGrafico === 'promedios' && <span className="ms-2">(promedio por registro)</span>}
+                      {tipoGrafico === 'lineas' ? (
+                        <>Congregaciones: <strong>{datosLineas.codigos.length}</strong> · Fechas: <strong>{datosLineas.filas.length}</strong> · Líneas: <strong>{datosLineas.series.length}</strong></>
+                      ) : (
+                        <>Congregaciones graficadas: <strong>{datosGrafico.length}</strong> <span className="ms-2">(promedio por registro)</span></>
+                      )}
                     </small>
                   </div>
                 </div>

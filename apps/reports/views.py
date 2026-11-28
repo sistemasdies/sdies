@@ -19,7 +19,7 @@ from apps.reports.services.balance_sheet import ReportService
 from apps.reports.services.auxiliares import auxiliares, CAMPOS_ORDEN
 from apps.reports.services.comparativo import comparativo_meses, PeriodoInvalido
 from apps.accounting.services.balance_service import BalanceService
-from apps.users.services.scopes import user_scope
+from apps.users.services.scopes import scope_para_informes
 from apps.users.services.role_context import es_superusuario_efectivo
 
 
@@ -45,11 +45,9 @@ class BalanceGeneralView(APIView):
     permission_classes = [IsAuthenticated]
     def get(self, request):
         fecha_hasta = request.query_params.get('fecha_hasta', str(datetime.date.today()))
-        scope = user_scope(request.user)
+        scope = scope_para_informes(request.user)
         return Response(ReportService.balance_general(
-            fecha_hasta, solo_cuentas=scope['cuentas'],
-            solo_centros=scope['centros_costo'],
-            solo_comprobantes=scope['comprobantes']))
+            fecha_hasta, solo_centros=scope['centros_costo']))
 
 
 class EstadoResultadosView(APIView):
@@ -60,7 +58,7 @@ class EstadoResultadosView(APIView):
         fecha_desde = request.query_params.get('fecha_desde', f"{today.year}-01-01")
         fecha_hasta = request.query_params.get('fecha_hasta', str(today))
         excluir_cierre = request.query_params.get('excluir_cierre', '').lower() in ('1', 'true', 'si', 'yes')
-        scope = user_scope(request.user)
+        scope = scope_para_informes(request.user)
         # Filtro opcional por centros de costo seleccionados en el frontend.
         centros_sel = request.query_params.get('centro', '')
         solo_centros = scope['centros_costo']
@@ -72,8 +70,7 @@ class EstadoResultadosView(APIView):
                 solo_centros = seleccionados
         return Response(ReportService.estado_resultados(
             fecha_desde, fecha_hasta, excluir_cierre=excluir_cierre,
-            solo_cuentas=scope['cuentas'], solo_centros=solo_centros,
-            solo_comprobantes=scope['comprobantes']))
+            solo_centros=solo_centros))
 
 
 class BalanceComprobacionView(APIView):
@@ -83,7 +80,7 @@ class BalanceComprobacionView(APIView):
         today       = datetime.date.today()
         fecha_desde = request.query_params.get('fecha_desde', f"{today.year}-01-01")
         fecha_hasta = request.query_params.get('fecha_hasta', str(today))
-        scope = user_scope(request.user)
+        scope = scope_para_informes(request.user)
         return Response(BalanceService.balance_comprobacion(
             fecha_desde=fecha_desde,
             fecha_hasta=fecha_hasta,
@@ -91,9 +88,7 @@ class BalanceComprobacionView(APIView):
             cuentas=_multi(request.query_params, 'cuenta'),
             centros=_multi(request.query_params, 'centro'),
             nivel=request.query_params.get('nivel', 4),
-            solo_cuentas=scope['cuentas'],
             solo_centros=scope['centros_costo'],
-            solo_comprobantes=scope['comprobantes'],
         ))
 
 
@@ -112,7 +107,7 @@ class AuxiliaresView(APIView):
         orden2 = (p.get('orden2') or 'cuenta').lower()
         orden3 = (p.get('orden3') or 'cedula').lower()
 
-        scope = user_scope(request.user)
+        scope = scope_para_informes(request.user)
 
         data = auxiliares(
             fecha_desde=fecha_desde,
@@ -126,9 +121,7 @@ class AuxiliaresView(APIView):
             orden3=orden3 if orden3 in CAMPOS_ORDEN else 'cedula',
             saldos_iniciales=(p.get('saldos_iniciales', 'no') == 'si'),
             subtotales_cedula=(p.get('subtotales_cedula', 'no') == 'si'),
-            solo_cuentas=scope['cuentas'],
             solo_centros=scope['centros_costo'],
-            solo_comprobantes=scope['comprobantes'],
         )
         return Response(data)
 
@@ -139,7 +132,7 @@ class ComparativoMesesView(APIView):
 
     def get(self, request):
         p = request.query_params
-        scope = user_scope(request.user)
+        scope = scope_para_informes(request.user)
         agrupacion = 'anio' if (p.get('agrupacion') or 'mes').lower() == 'anio' else 'mes'
         hoy = datetime.date.today()
         inicio = p.get('inicio') or None
@@ -153,9 +146,7 @@ class ComparativoMesesView(APIView):
                 comprobantes=_multi(p, 'comprobante'),
                 cedulas=_multi(p, 'cedula'),
                 detalle_terceros=(p.get('detalle_terceros', 'no') == 'si'),
-                solo_cuentas=scope['cuentas'],
                 solo_centros=scope['centros_costo'],
-                solo_comprobantes=scope['comprobantes'],
                 agrupacion=agrupacion,
             )
         except PeriodoInvalido as e:

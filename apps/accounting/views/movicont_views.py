@@ -5,7 +5,7 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from django.db.models import Sum, Count, CharField, OuterRef, Subquery
+from django.db.models import Sum, Count, CharField, OuterRef, Subquery, Exists, Q, Value, BooleanField
 from django.core.exceptions import ValidationError as DjangoValidationError
 from apps.accounting.models import (
     MoviCont, Comprobante, Cuenta, Tercero, CentroCosto
@@ -14,7 +14,9 @@ from apps.accounting.serializers.movicont import (
     MoviContSerializer, MoviContCreateSerializer, MoviContAsientoSerializer,
     MoviContUpdateSerializer, MoviContAddLineSerializer,
 )
-from apps.users.services.scopes import user_scope, validar_fecha_cierre
+from apps.users.services.scopes import (
+    user_scope, validar_fecha_cierre, linea_permitida,
+)
 from apps.core.utils.pagination import StandardPagination
 from apps.audit.models import AuditLog
 
@@ -61,8 +63,16 @@ class MoviContViewSet(viewsets.GenericViewSet):
     pagination_class   = StandardPagination
 
     def get_queryset(self):
-        qs = MoviCont.objects.filter(deleted=False)
-        scope = user_scope(getattr(self, 'request', None) and self.request.user)
+        """Base de lectura: sin filtro de rol por renglón.
+
+        El alcance se aplica a nivel de movimiento en `_aplicar_lectura`, para
+        que un asiento visible se muestre completo (y cuadrado) aunque algún
+        renglón tenga un dato no permitido al usuario.
+        """
+        return MoviCont.objects.filter(deleted=False)
+
+    @staticmethod
+    def _filtrar_scope(qs, scope):
         if scope['comprobantes'] is not None:
             qs = qs.filter(cod_comprob__codigo__in=scope['comprobantes'])
         if scope['cuentas'] is not None:
@@ -70,6 +80,74 @@ class MoviContViewSet(viewsets.GenericViewSet):
         if scope['centros_costo'] is not None:
             qs = qs.filter(centro_costo__codigo__in=scope['centros_costo'])
         return qs
+
+    @staticmethod
+    def _condicion_scope(scope):
+        cond = Q()
+        if scope['comprobantes'] is not None:
+            cond &= Q(cod_comprob__codigo__in=scope['comprobantes'])
+        if scope['cuentas'] is not None:
+            cond &= Q(cuenta__codigo__in=scope['cuentas'])
+        if scope['centros_costo'] is not None:
+            cond &= Q(centro_costo__codigo__in=scope['centros_costo'])
+        return cond
+
+    def get_queryset_editable(self):
+        """Renglones que el usuario puede modificar (alcance estricto)."""
+        return self._filtrar_scope(self.get_queryset(), user_scope(self.request.user))
+
+    def _aplicar_lectura(self, qs, scope):
+        """Incluye solo movimientos con al menos un renglón permitido.
+
+        Una vez visible el movimiento, se conservan TODOS sus renglones de `qs`
+        (que ya trae los filtros del request), sin recortar por rol.
+        """
+        if not any(scope[k] is not None
+                   for k in ('comprobantes', 'cuentas', 'centros_costo')):
+            return qs
+        # La visibilidad se decide sobre el movimiento completo, no sobre los
+        # filtros del request (si no, filtrar por un CC bloqueado ocultaría el
+        # asiento aunque tenga otra línea permitida).
+        permitidas = self._filtrar_scope(self.get_queryset(), scope).filter(
+            cod_comprob=OuterRef('cod_comprob'),
+            num_comprob=OuterRef('num_comprob'),
+        )
+        return qs.filter(Exists(permitidas))
+
+    def _annotar_editable(self, qs, scope):
+        """Marca cada movimiento como editable o con renglones bloqueados."""
+        if not any(scope[k] is not None
+                   for k in ('comprobantes', 'cuentas', 'centros_costo')):
+            return qs.annotate(editable=Value(True, output_field=BooleanField()))
+        cond = self._condicion_scope(scope)
+        bloqueadas = self.get_queryset().filter(
+            cod_comprob=OuterRef('cod_comprob'),
+            num_comprob=OuterRef('num_comprob'),
+        ).exclude(cond)
+        return qs.annotate(editable=~Exists(bloqueadas))
+
+    def _respuesta_bloqueado(self, request, cod, num, item=None):
+        """403 cuando el movimiento existe pero está fuera del alcance de escritura."""
+        qs = self.get_queryset().filter(cod_comprob__codigo=cod, num_comprob=num)
+        if item is not None:
+            qs = qs.filter(item_comprob=item)
+        fila = qs.first()
+        if not fila:
+            return Response({'detail': 'Movimiento no encontrado.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        scope = user_scope(request.user)
+        motivos = []
+        if scope['comprobantes'] is not None and fila.cod_comprob_id not in scope['comprobantes']:
+            motivos.append('comprobante')
+        if scope['cuentas'] is not None and fila.cuenta_id not in scope['cuentas']:
+            motivos.append('cuenta')
+        if scope['centros_costo'] is not None and fila.centro_costo_id not in scope['centros_costo']:
+            motivos.append('centro de costo')
+        return Response({
+            'detail': 'No puede modificar este movimiento: '
+                      f"{' / '.join(motivos) or 'dato'} no permitido para su rol.",
+            'editable': False,
+        }, status=status.HTTP_403_FORBIDDEN)
 
     def list(self, request):
         qs = self.get_queryset()
@@ -110,6 +188,9 @@ class MoviContViewSet(viewsets.GenericViewSet):
         observacion = p.get('observacion')
         if observacion: qs = qs.filter(observacion__icontains=observacion)
 
+        scope = user_scope(request.user)
+        qs = self._aplicar_lectura(qs, scope)
+
         # Primeras dos líneas del movimiento (por item_comprob) para la lista
         lineas_mov = qs.filter(
             cod_comprob=OuterRef('cod_comprob'),
@@ -138,9 +219,14 @@ class MoviContViewSet(viewsets.GenericViewSet):
                       lineas_mov.values('cuenta__descripcion')[1:2],
                       output_field=CharField(),
                   ),
+                  observacion1=Subquery(
+                      lineas_mov.values('observacion')[:1],
+                      output_field=CharField(),
+                  ),
               )
               .order_by('-fecha', '-num_comprob', '-cod_comprob')
         )
+        grouped = self._annotar_editable(grouped, scope)
 
         orden = p.get('orden')
         campos_orden = {'cod_comprob', 'num_comprob', 'fecha',
@@ -181,9 +267,15 @@ class MoviContViewSet(viewsets.GenericViewSet):
         if not cod_comprob or num_comprob is None:
             return Response({'detail': 'Faltan cod_comprob y num_comprob.'},
                             status=status.HTTP_400_BAD_REQUEST)
-        filas = self.get_queryset().filter(
+        filas_qs = self.get_queryset().filter(
             cod_comprob__codigo=cod_comprob, num_comprob=num_comprob
-        ).order_by('item_comprob')
+        )
+        scope = user_scope(request.user)
+        filas_qs = self._aplicar_lectura(filas_qs, scope)
+        filas = list(filas_qs.order_by('item_comprob'))
+        for f in filas:
+            f.editable = linea_permitida(
+                scope, f.cod_comprob_id, f.cuenta_id, f.centro_costo_id)
         return Response(MoviContSerializer(filas, many=True).data)
 
     @action(detail=False, methods=['post'], url_path='editar-linea')
@@ -194,15 +286,15 @@ class MoviContViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         v = serializer.validated_data
 
-        filas = list(self.get_queryset().filter(
+        filas = list(self.get_queryset_editable().filter(
             cod_comprob__codigo=v['cod_comprob'], num_comprob=v['num_comprob']))
         if not filas:
-            return Response({'detail': 'Movimiento no encontrado.'},
-                            status=status.HTTP_404_NOT_FOUND)
+            return self._respuesta_bloqueado(
+                request, v['cod_comprob'], v['num_comprob'], v['item_comprob'])
         fila = next((f for f in filas if f.item_comprob == v['item_comprob']), None)
         if not fila:
-            return Response({'detail': 'Línea del movimiento no encontrada.'},
-                            status=status.HTTP_404_NOT_FOUND)
+            return self._respuesta_bloqueado(
+                request, v['cod_comprob'], v['num_comprob'], v['item_comprob'])
 
         error_mov = validar_fecha_cierre(request.user, filas[0].fecha,
                                          accion='modificar movimientos')
@@ -281,11 +373,10 @@ class MoviContViewSet(viewsets.GenericViewSet):
                             status=status.HTTP_400_BAD_REQUEST)
 
         filas_map = {}
-        for f in self.get_queryset().filter(cod_comprob__codigo=cod, num_comprob=num):
+        for f in self.get_queryset_editable().filter(cod_comprob__codigo=cod, num_comprob=num):
             filas_map[f.item_comprob] = f
         if not filas_map:
-            return Response({'detail': 'Movimiento no encontrado.'},
-                            status=status.HTTP_404_NOT_FOUND)
+            return self._respuesta_bloqueado(request, cod, num)
 
         error_mov = validar_fecha_cierre(request.user, next(iter(filas_map.values())).fecha,
                                          accion='modificar movimientos')
@@ -311,6 +402,10 @@ class MoviContViewSet(viewsets.GenericViewSet):
             it = ld.get('item_comprob')
             fila = filas_map.get(it)
             if fila is None:
+                if self.get_queryset().filter(cod_comprob__codigo=cod,
+                                              num_comprob=num,
+                                              item_comprob=it).exists():
+                    return self._respuesta_bloqueado(request, cod, num, it)
                 errores.append(f'Línea {idx+1}: item_comprob {it} no encontrada.')
                 continue
             ser = MoviContUpdateSerializer(data=ld, context={'request': request})
@@ -355,11 +450,11 @@ class MoviContViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         v = serializer.validated_data
 
-        filas = list(self.get_queryset().filter(
+        filas = list(self.get_queryset_editable().filter(
             cod_comprob__codigo=v['cod_comprob'], num_comprob=v['num_comprob']))
         if not filas:
-            return Response({'detail': 'Movimiento no encontrado.'},
-                            status=status.HTTP_404_NOT_FOUND)
+            return self._respuesta_bloqueado(
+                request, v['cod_comprob'], v['num_comprob'])
 
         fecha = filas[0].fecha
         error_mov = validar_fecha_cierre(request.user, fecha, accion='modificar movimientos')
@@ -426,6 +521,10 @@ class MoviContViewSet(viewsets.GenericViewSet):
         if not filas.exists():
             return Response({'detail': 'No se encontró el movimiento.'},
                             status=status.HTTP_404_NOT_FOUND)
+        if self.get_queryset_editable().filter(
+                cod_comprob__codigo=cod_comprob,
+                num_comprob=num_comprob).count() != filas.count():
+            return self._respuesta_bloqueado(request, cod_comprob, num_comprob)
         error_cierre = validar_fecha_cierre(request.user, filas.first().fecha,
                                             accion='eliminar movimientos')
         if error_cierre:
@@ -446,6 +545,10 @@ class MoviContViewSet(viewsets.GenericViewSet):
         if not filas.exists():
             return Response({'detail': 'No se encontró el movimiento.'},
                             status=status.HTTP_404_NOT_FOUND)
+        if self.get_queryset_editable().filter(
+                cod_comprob__codigo=cod_comprob,
+                num_comprob=num_comprob).count() != filas.count():
+            return self._respuesta_bloqueado(request, cod_comprob, num_comprob)
         error_cierre = validar_fecha_cierre(request.user, filas.first().fecha,
                                             accion='anular movimientos')
         if error_cierre:

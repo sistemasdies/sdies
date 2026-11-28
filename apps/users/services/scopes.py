@@ -33,6 +33,36 @@ def user_scope(user):
     }
 
 
+def linea_permitida(scope, cod_comprob=None, cuenta=None, centro_costo=None):
+    """Indica si los códigos de una línea cumplen el alcance del rol.
+
+    Se usa para decidir si un renglón es editable. Un valor None en el scope
+    significa "sin restricción" en esa categoría.
+    """
+    if scope.get('comprobantes') is not None and cod_comprob not in scope['comprobantes']:
+        return False
+    if scope.get('cuentas') is not None and cuenta not in scope['cuentas']:
+        return False
+    if scope.get('centros_costo') is not None and centro_costo not in scope['centros_costo']:
+        return False
+    return True
+
+
+def scope_para_informes(user):
+    """Alcance para reportes: solo el centro de costo decide la visibilidad.
+
+    En los informes se listan los renglones cuyo centro de costo está permitido,
+    aunque la cuenta o el comprobante no lo estén. Si el rol no restringe
+    centros de costo, no se aplica ningún filtro de alcance.
+    """
+    scope = user_scope(user)
+    return {
+        **scope,
+        'cuentas': None,
+        'comprobantes': None,
+    }
+
+
 def fecha_cierre_usuario(user):
     """Fecha de cierre contable del usuario (None si no tiene restricción).
 

@@ -11,6 +11,7 @@ ESTADO = '/api/reports/estado-resultados/'
 CUMPLE = '/api/terceros/cumpleanos/'
 BALANCE_GENERAL = '/api/reports/balance-general/'
 BALANCE_COMP = '/api/reports/balance-comprobacion/'
+AUXILIARES = '/api/reports/auxiliares/'
 
 
 class EstadoResultadosCierreTest(TestCase):
@@ -107,7 +108,7 @@ class CumpleanosTest(TestCase):
 
 
 class EstadoResultadosScopeTest(TestCase):
-    """El estado de resultados debe respetar el alcance del rol."""
+    """En informes el alcance del rol solo filtra por centro de costo."""
 
     def setUp(self):
         self.client = APIClient()
@@ -146,30 +147,47 @@ class EstadoResultadosScopeTest(TestCase):
         r = self.client.get(ESTADO, self.rango)
         self.assertEqual(float(r.data['ingresos']), 6000.0)
 
-    def test_alcance_por_cuenta(self):
+    def test_alcance_por_cuenta_no_restringe(self):
         self.client.force_authenticate(self._usuario(cuentas=[self.c4135]))
         r = self.client.get(ESTADO, self.rango)
-        self.assertEqual(float(r.data['ingresos']), 4000.0)
+        self.assertEqual(float(r.data['ingresos']), 6000.0)
 
-    def test_alcance_por_comprobante(self):
+    def test_alcance_por_comprobante_no_restringe(self):
         self.client.force_authenticate(self._usuario(comprobantes=[self.cc]))
         r = self.client.get(ESTADO, self.rango)
-        self.assertEqual(float(r.data['ingresos']), 3000.0)
+        self.assertEqual(float(r.data['ingresos']), 6000.0)
 
     def test_alcance_por_centro_costo(self):
         self.client.force_authenticate(self._usuario(centros_costo=[self.centro2]))
         r = self.client.get(ESTADO, self.rango)
         self.assertEqual(float(r.data['ingresos']), 3000.0)
 
-    def test_balance_general_respeta_alcance(self):
-        self.client.force_authenticate(self._usuario(cuentas=[self.c4135]))
+    def test_cc_permitido_aun_con_comprobante_no_permitido(self):
+        self.client.force_authenticate(self._usuario(
+            centros_costo=[self.centro1], comprobantes=[self.ce]))
+        r = self.client.get(ESTADO, self.rango)
+        self.assertEqual(float(r.data['ingresos']), 3000.0)
+
+    def test_balance_general_solo_centro_costo(self):
+        self.client.force_authenticate(self._usuario(centros_costo=[self.centro2]))
         r = self.client.get(BALANCE_GENERAL, {'fecha_hasta': self.rango['fecha_hasta']})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(float(r.data['ingresos']), 4000.0)
+        self.assertEqual(float(r.data['ingresos']), 3000.0)
 
-    def test_balance_comprobacion_respeta_alcance(self):
-        self.client.force_authenticate(self._usuario(comprobantes=[self.cc]))
+    def test_balance_comprobacion_solo_centro_costo(self):
+        self.client.force_authenticate(self._usuario(centros_costo=[self.centro2]))
         r = self.client.get(BALANCE_COMP, self.rango)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(float(r.data['totales']['creditos']), 3000.0)
         self.assertEqual(float(r.data['totales']['saldo']), -3000.0)
+
+    def test_auxiliares_ignora_cuenta_y_comprobante_del_rol(self):
+        self.client.force_authenticate(self._usuario(
+            centros_costo=[self.centro1],
+            cuentas=[self.c4175], comprobantes=[self.ce]))
+        r = self.client.get(AUXILIARES, self.rango)
+        self.assertEqual(r.status_code, 200)
+        comprobantes = [f['cod_comprob']
+                        for c in r.data['cuentas'] for f in c['filas']]
+        self.assertEqual(comprobantes, ['CC', 'CC'])
+        self.assertEqual(r.data['total_creditos'], '3000.00')

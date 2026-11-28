@@ -411,7 +411,7 @@ class FiltrosTest(ComparativoBase):
 
 
 class AlcancePorRolTest(ComparativoBase):
-    """`solo_*` restringe los datos visibles según el alcance del rol."""
+    """En informes el alcance del rol solo filtra por centro de costo."""
 
     def setUp(self):
         super().setUp()
@@ -422,24 +422,43 @@ class AlcancePorRolTest(ComparativoBase):
             role=self.rol)
         self.client.force_authenticate(self.usuario)
 
-    def test_restringe_cuentas_del_alcance(self):
+    def test_cuentas_del_rol_no_restringen(self):
         Cuenta.objects.create(codigo='4140', descripcion='No permitida')
         self.rol.cuentas.add(self.gas)
         self._mov(datetime.date(2026, 1, 5), self.gas, deb=Decimal('100'))
         self._mov(datetime.date(2026, 1, 6), self.ing, cre=Decimal('900'))
         r = self.client.get(self.url, {'inicio': '2026-01'})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual([f['codigo'] for f in r.data['filas']], ['5110'])
-        self.assertEqual(r.data['total_ingresos_periodo'], '0.00')   # 4135 fuera del alcance
+        self.assertEqual([f['codigo'] for f in r.data['filas']], ['4135', '5110'])
+        self.assertEqual(r.data['total_ingresos_periodo'], '900.00')
         self.assertEqual(r.data['total_gastos_periodo'], '100.00')
-        self.assertEqual(r.data['superavit_periodo'], '-100.00')
 
-    def test_el_alcance_de_cuenta_incluye_descendientes(self):
-        hijo = Cuenta.objects.create(codigo='511001', descripcion='Sueldo明細')
+    def test_cuentas_del_rol_no_restringen_descendientes(self):
+        hijo = Cuenta.objects.create(codigo='511001', descripcion='Detalle sueldos')
         self.rol.cuentas.add(self.gas)
-        self._mov(datetime.date(2026, 1, 5), hijo, deb=Decimal('100'))
+        self._mov(datetime.date(2026, 1, 5), self.gas, deb=Decimal('100'))
+        self._mov(datetime.date(2026, 1, 6), hijo, deb=Decimal('100'))
         r = self.client.get(self.url, {'inicio': '2026-01'})
-        self.assertEqual([f['codigo'] for f in r.data['filas']], ['511001'])
+        self.assertEqual([f['codigo'] for f in r.data['filas']], ['5110', '511001'])
+        self.assertEqual(r.data['total_gastos_periodo'], '200.00')
+
+    def test_comprobante_del_rol_no_restringe(self):
+        otro = Comprobante.objects.create(codigo='CE', descripcion='No permitido')
+        self.rol.comprobantes.add(otro)
+        self._mov(datetime.date(2026, 1, 5), self.gas, deb=Decimal('100'))
+        r = self.client.get(self.url, {'inicio': '2026-01'})
+        self.assertEqual([f['codigo'] for f in r.data['filas']], ['5110'])
+        self.assertEqual(r.data['total_gastos_periodo'], '100.00')
+
+    def test_centro_costo_si_restringe(self):
+        otro_centro = CentroCosto.objects.create(codigo='02', descripcion='Otro')
+        self.rol.centros_costo.add(otro_centro)
+        self._mov(datetime.date(2026, 1, 5), self.gas, deb=Decimal('100'))
+        self._mov(datetime.date(2026, 1, 6), self.gas, deb=Decimal('250'),
+                  centro=otro_centro)
+        r = self.client.get(self.url, {'inicio': '2026-01'})
+        self.assertEqual([f['codigo'] for f in r.data['filas']], ['5110'])
+        self.assertEqual(r.data['total_gastos_periodo'], '250.00')
 
     def test_sin_seleccion_en_el_rol_no_hay_restriccion(self):
         self._mov(datetime.date(2026, 1, 5), self.gas, deb=Decimal('100'))

@@ -158,16 +158,20 @@ class MoviContSerializer(serializers.ModelSerializer):
     cuenta_descripcion = serializers.CharField(source='cuenta.descripcion', read_only=True)
     tercero_nombre     = serializers.SerializerMethodField()
     cc_descripcion     = serializers.CharField(source='centro_costo.descripcion', read_only=True)
+    editable           = serializers.SerializerMethodField()
 
     class Meta:
         model  = MoviCont
         fields = ['id', 'cod_comprob', 'num_comprob', 'item_comprob', 'fecha',
                   'cuenta', 'cuenta_descripcion', 'doc_ref', 'observacion',
                   'cedula', 'tercero_nombre', 'centro_costo', 'cc_descripcion',
-                  'doc_soporte', 'vr_debitos', 'vr_creditos']
+                  'doc_soporte', 'vr_debitos', 'vr_creditos', 'editable']
 
     def get_tercero_nombre(self, obj):
         return obj.cedula.nombre_completo if obj.cedula else ''
+
+    def get_editable(self, obj):
+        return getattr(obj, 'editable', True)
 
 
 class MoviContAsientoSerializer(serializers.Serializer):
@@ -182,6 +186,8 @@ class MoviContAsientoSerializer(serializers.Serializer):
     cuenta1_desc   = serializers.CharField(allow_null=True, required=False)
     cuenta2        = serializers.CharField(allow_null=True, required=False)
     cuenta2_desc   = serializers.CharField(allow_null=True, required=False)
+    observacion1   = serializers.CharField(allow_null=True, required=False)
+    editable       = serializers.BooleanField(required=False, default=True)
     referencia     = serializers.SerializerMethodField()
 
     def get_referencia(self, obj):

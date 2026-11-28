@@ -3,8 +3,25 @@ body {
   background-color: #f8f9fa;
 }
 .table th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
-.tabla-asientos { font-size: 0.78rem; }
+.tabla-asientos th { font-size: 9px; letter-spacing: 0; }
+.tabla-asientos { font-size: 0.78rem; table-layout: fixed; width: 100%; }
 .tabla-asientos th, .tabla-asientos td { white-space: nowrap; padding: 0.15rem 0.35rem !important; }
+/* Los anchos se calculan en AsientosPage.js: columnas fijas + reparto del
+   sobrante entre Cuenta 1, Cuenta 2, Observación, Débitos y Créditos. */
+.tabla-asientos .cuenta-cell { overflow: hidden; text-overflow: ellipsis; }
+/* Observación del primer renglón: ocupa todo el ancho de su columna con elipsis */
+.tabla-asientos .obs-text { display:block; width:100%; max-width:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tabla-asientos td.fecha-cell { font-size:0.68rem; padding-left:0.15rem !important; padding-right:0.15rem !important; }
+/* Acciones siempre visible al extremo derecho aunque la tabla se desplace horizontalmente */
+.tabla-asientos thead th.actions-col {
+  position: sticky; right: 0; z-index: 3;
+  background-color: var(--bs-table-bg); color: var(--bs-table-color);
+}
+.tabla-asientos tbody td.actions-col {
+  position: sticky; right: 0; z-index: 2;
+  background-color: var(--bs-table-bg-state, var(--bs-table-bg-type, var(--bs-table-bg)));
+  color: var(--bs-table-color-state, var(--bs-table-color-type, var(--bs-table-color)));
+}
 /* Fila seleccionada con el teclado: mismo sombreado que el hover del mouse */
 .tabla-asientos tbody tr.fila-activa,
 .tabla-asientos tbody tr.fila-activa > * {

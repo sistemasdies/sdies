@@ -64,7 +64,8 @@ class AsistenciaSerializer(serializers.ModelSerializer):
         return (obj.creyentes or 0) + (obj.simpatizantes or 0) + (obj.visitas or 0)
 
     def get_total(self, obj):
-        return (obj.creyentes or 0) + (obj.simpatizantes or 0) + (obj.visitas or 0) + (obj.ninos or 0)
+        return ((obj.creyentes or 0) + (obj.simpatizantes or 0) + (obj.visitas or 0)
+                + (obj.ninos or 0) + (obj.online or 0))
 
     def validate(self, data):
         for campo in ('creyentes', 'simpatizantes', 'visitas', 'ninos', 'online'):

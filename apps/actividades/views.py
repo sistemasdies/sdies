@@ -156,7 +156,8 @@ class AsistenciaViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
         campo = ordering.lstrip('-')
         if campo == 'total':
             qs = qs.annotate(
-                total=F('creyentes') + F('simpatizantes') + F('visitas') + F('ninos')
+                total=(F('creyentes') + F('simpatizantes') + F('visitas')
+                       + F('ninos') + F('online'))
             )
         if campo == 'subtotal':
             qs = qs.annotate(
