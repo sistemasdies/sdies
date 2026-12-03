@@ -1,0 +1,1606 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import toast from 'react-hot-toast';
+import { importarMovimientos } from '../../api/asientos';
+import {
+  analizarExtracto, getReglas,
+  createRegla, updateRegla, deleteRegla, createCuentaContraparte,
+} from '../../api/banking';
+import { getCuentas } from '../../api/cuentas';
+import { getComprobantes, getSiguienteNumero } from '../../api/comprobantes';
+import { getTerceros } from '../../api/terceros';
+import { getCentrosCosto } from '../../api/centrosCosto';
+import { formatMoney } from '../../utils/formato';
+import { usePreferencias } from '../../hooks/usePreferencias';
+
+// ── Utilidades de texto / CSV ─────────────────────────────────────────────
+const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Normalización para comparar conceptos: minúsculas, sin tildes y con
+// separadores simples. Debe parecerse a la del backend (conciliacion.py).
+const normalizarTexto = (s) => String(s || '')
+  .toLowerCase()
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim();
+
+const detectarSep = (linea) => {
+  const t = (linea.match(/\t/g) || []).length;
+  const c = (linea.match(/,/g) || []).length;
+  const s = (linea.match(/;/g) || []).length;
+  return t >= c && t >= s ? '\t' : s > c ? ';' : ',';
+};
+
+const parsearFecha = (valor) => {
+  const t = String(valor || '').trim();
+  if (!t) return '';
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = t.match(/^(\d{1,2})-(\d{1,2})-(\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return '';
+};
+
+const parseMoney = (valor) => {
+  let s = String(valor || '').replace(/[^\d.,-]/g, '').trim();
+  if (!s || s === '-') return 0;
+  const neg = s.startsWith('-');
+  s = s.replace(/-/g, '');
+  if (s.includes(',') && s.includes('.')) {
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  }
+  const n = parseFloat(s);
+  if (Number.isNaN(n)) return 0;
+  return neg ? -n : n;
+};
+
+// ── Mapeo de columnas del banco ───────────────────────────────────────────
+const CAMPOS = [
+  { id: 'fecha',              label: 'Fecha' },
+  { id: 'monto',              label: 'Monto' },
+  { id: 'transaction',        label: 'Transaccion' },
+  { id: 'communications',     label: 'Comunicacion' },
+  { id: 'numero_transaccion', label: 'Numero Transaccion' },
+  { id: 'cuenta_contraparte', label: 'Cuenta de la contraparte' },
+  { id: 'codepostal',         label: 'Code Postal' },
+];
+
+// Columnas del extracto que se ignoran por completo (no se mapean ni se muestran).
+const COLUMNAS_IGNORAR = ['device', 'bic', 'codepays', 'codepais'];
+
+const ALIASES = {
+  fecha:              ['fecha', 'fechavalor', 'fechacontable', 'fechamovimiento', 'date'],
+  monto:              ['monto', 'valor', 'importe', 'valoroperacion', 'montodelmovimiento', 'valorbruto'],
+  transaction:        ['transaction', 'transactie', 'tipotransaccion', 'tipodetransaccion'],
+  communications:     ['communications', 'communication', 'communicatie', 'comunicaciones', 'comunicacion', 'mededeling', 'message'],
+  numero_transaccion: ['numerotransaccion', 'numerodetransaccion', 'nrotransaccion', 'nrotrans', 'secuencia', 'numerosecuencia', 'consecutivo', 'transaccion'],
+  cuenta_contraparte: ['cuentadelacontraparte', 'cuentacontraparte', 'cuentadestino', 'cuentaorigen', 'cuentabeneficiario', 'cuentatercero'],
+  codepostal:         ['codepostal', 'codigopostal', 'postalcode', 'codigo postal', 'codigopostalbeneficiario'],
+};
+
+const detectarMapeo = (headers) => {
+  const idx = {};
+  const asignados = new Set();
+  headers.forEach((h, i) => {
+    const hn = norm(h);
+    let mejor = null, mejorLen = -1;
+    Object.entries(ALIASES).forEach(([campo, aliases]) => {
+      if (asignados.has(campo)) return;
+      aliases.forEach(alias => {
+        const an = norm(alias);
+        if (an && hn.includes(an) && an.length > mejorLen) {
+          mejor = campo; mejorLen = an.length;
+        }
+      });
+    });
+    if (mejor) { idx[mejor] = i; asignados.add(mejor); }
+  });
+  return idx;
+};
+
+// ── Extracción de DocSoporte / DocRef ──────────────────────────────────────
+// Recibe las columnas (Transaction, Communications) por separado para aplicar
+// correctamente la regla de "segunda aparición en la misma columna".
+const extraerDocSoporte = (columnas) => {
+  const cols = (columnas || []).map(c => String(c || ''));
+
+  // a) +++contenido+++ (solo lo que está entre las dos marcas, sin los +++).
+  for (const col of cols) {
+    const m = col.match(/\+\+\+([^+]+)\+\+\+/);
+    if (m) return m[1].trim().slice(0, 15);
+  }
+
+  // b) "Ref. :" → lo que sigue hasta el siguiente espacio.
+  //    Tolerante a mayúsculas/minúsculas y acento (Réf). Si aparece dos veces
+  //    en la MISMA columna, se toma la segunda.
+  for (const col of cols) {
+    const refs = [...col.matchAll(/r[ée]f\.?\s*:\s*(\S+)/gi)];
+    if (refs.length) {
+      const elegido = refs.length >= 2 ? refs[1][1] : refs[0][1];
+      return elegido.slice(0, 15);
+    }
+  }
+  return '';
+};
+
+// ── Sugerencia de centro de costo por código postal ─────────────────────────
+// Toma el código postal como indicio y devuelve el centro de costo válido más
+// parecido: el de 4 dígitos con mayor prefijo común (normalmente el que
+// empieza por el mismo dígito). Si no hay coincidencia, devuelve ''.
+const sugerirCentroCosto = (codepostal, centros) => {
+  const cp = String(codepostal || '').replace(/\D/g, '').slice(0, 4);
+  if (!cp) return '';
+  const candidatos = centros.filter(c => /^\d{4}$/.test(c.codigo));
+  let mejor = '', mejorScore = 0;
+  for (const c of candidatos) {
+    let i = 0;
+    while (i < cp.length && i < c.codigo.length && cp[i] === c.codigo[i]) i++;
+    if (i > mejorScore) { mejorScore = i; mejor = c.codigo; }
+  }
+  return mejorScore >= 1 ? mejor : '';
+};
+
+// ── Autocompletar (lista desplegable controlada) ───────────────────────────
+// Sustituye al <datalist> nativo para controlar con precisión cuándo está
+// abierta la lista: con la lista abierta las flechas/Enter navegan la lista;
+// cerrada, delegan al padre (navegación entre celdas/renglones).
+const Autocompletar = ({
+  value, onChange, options = [], campo, placeholder, onNavegarFila, onAvanzar, onRellenarAbajo,
+}) => {
+  const [abierto, setAbierto] = useState(false);
+  const [resaltado, setResaltado] = useState(0);
+
+  const filtradas = useMemo(() => {
+    const q = String(value || '').toLowerCase().trim();
+    if (!q) return options;
+    return options.filter(o =>
+      o.value.toLowerCase().includes(q) || o.label.toLowerCase().includes(q));
+  }, [options, value]);
+
+  const cerrar = () => { setAbierto(false); setResaltado(0); };
+  const elegir = (o) => { onChange(o.value); cerrar(); };
+
+  const onKeyDown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
+      e.preventDefault();
+      if (onRellenarAbajo) onRellenarAbajo();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      if (abierto && filtradas.length) {
+        e.preventDefault();
+        setResaltado(r => (r + 1) % filtradas.length);
+      } else if (onNavegarFila) {
+        onNavegarFila('ArrowDown');
+      }
+    } else if (e.key === 'ArrowUp') {
+      if (abierto && filtradas.length) {
+        e.preventDefault();
+        setResaltado(r => (r - 1 + filtradas.length) % filtradas.length);
+      } else if (onNavegarFila) {
+        onNavegarFila('ArrowUp');
+      }
+    } else if (e.key === 'Enter') {
+      if (abierto && filtradas.length) {
+        e.preventDefault();
+        elegir(filtradas[resaltado]);
+      } else if (onAvanzar) {
+        onAvanzar();
+      }
+    } else if (e.key === 'Escape') {
+      cerrar();
+    }
+  };
+
+  return (
+    <div className="position-relative">
+      <input className="form-control form-control-sm"
+        data-campo={campo}
+        value={value}
+        placeholder={placeholder}
+        autoComplete="off"
+        onChange={(e) => { onChange(e.target.value); setAbierto(true); setResaltado(0); }}
+        onFocus={() => { setAbierto(true); setResaltado(0); }}
+        onBlur={() => setTimeout(cerrar, 120)}
+        onKeyDown={onKeyDown} />
+      {abierto && filtradas.length > 0 && (
+        <ul className="dropdown-menu show"
+          style={{
+            position: 'absolute', top: '100%', left: 0, width: '100%',
+            maxHeight: 220, overflowY: 'auto', fontSize: '0.8rem',
+            padding: 0, margin: 0, zIndex: 1050,
+            background: '#fff', border: '1px solid #ced4da',
+            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+          }}>
+          {filtradas.slice(0, 100).map((o, idx) => (
+            <li key={o.value} style={{ listStyle: 'none' }}>
+              <button type="button"
+                className="dropdown-item text-start"
+                style={{
+                  fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden',
+                  textOverflow: 'ellipsis', color: '#212529',
+                  backgroundColor: idx === resaltado ? '#e9ecef' : '#fff',
+                }}
+                onMouseDown={(e) => { e.preventDefault(); elegir(o); }}
+                onMouseEnter={() => setResaltado(idx)}>
+                <code style={{ color: '#212529', background: 'none' }}>{o.value}</code>{' '}
+                <span style={{ color: '#6c757d' }}>{o.label}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {abierto && filtradas.length === 0 && (
+        <div className="dropdown-menu show p-2 small"
+          style={{
+            position: 'absolute', top: '100%', left: 0, width: '100%', zIndex: 1050,
+            background: '#fff', border: '1px solid #ced4da', color: '#6c757d',
+            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+          }}>
+          Sin resultados
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Checkbox de encabezado: marca/desmarca todas las filas visibles y muestra
+// estado indeterminado cuando solo algunas están marcadas.
+const CheckTodos = ({ total, marcados, onChange, titulo }) => {
+  const todos = total > 0 && marcados === total;
+  const algunos = marcados > 0 && marcados < total;
+  return (
+    <input
+      type="checkbox"
+      className="form-check-input mt-0 flex-shrink-0"
+      title={titulo}
+      checked={todos}
+      disabled={total === 0}
+      ref={el => { if (el) el.indeterminate = algunos; }}
+      onClick={e => e.stopPropagation()}
+      onChange={e => onChange(e.target.checked)}
+    />
+  );
+};
+
+// Monto editable: al salir del campo se confirma el nuevo valor. El padre
+// decide si divide el movimiento o ajusta la línea hermana.
+const MontoEditable = ({ valor, tipo, onCommit, disabled }) => {
+  const [editando, setEditando] = useState(false);
+  const [texto, setTexto] = useState('');
+  const cancelar = useRef(false);
+
+  const confirmar = () => {
+    setEditando(false);
+    if (cancelar.current) { cancelar.current = false; return; }
+    const n = parseMoney(texto);
+    if (!Number.isFinite(n) || n <= 0) {
+      toast.error('Monto inválido');
+      return;
+    }
+    onCommit(Math.round(Math.abs(n) * 100) / 100);
+  };
+
+  return (
+    <div className="d-flex align-items-center justify-content-end gap-1">
+      <span className={`small fw-semibold ${tipo === 'D' ? 'text-danger' : 'text-success'}`}>
+        {tipo === 'D' ? '−' : '+'}
+      </span>
+      <input
+        className="form-control form-control-sm text-end fw-semibold"
+        style={{ width: 125 }}
+        value={editando ? texto : formatMoney(valor)}
+        disabled={disabled}
+        title="Editar monto: al salir se divide el movimiento y la otra línea conserva el total"
+        onFocus={(e) => {
+          setEditando(true);
+          setTexto(String(valor));
+          const el = e.target;
+          requestAnimationFrame(() => el.select());
+        }}
+        onChange={(e) => setTexto(e.target.value)}
+        onBlur={() => confirmar()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+          else if (e.key === 'Escape') { cancelar.current = true; e.currentTarget.blur(); }
+        }}
+      />
+    </div>
+  );
+};
+
+// ── Borrador local (resumir una importación larga) ─────────────────────────
+// Se guarda en localStorage del navegador para poder cerrar la pestaña y
+// retomar más tarde sin perder el avance del wizard.
+const DRAFT_KEY = 'sdies_importador_bancario_borrador_v1';
+
+const leerBorrador = () => {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const b = JSON.parse(raw);
+    return (b && typeof b === 'object') ? b : null;
+  } catch {
+    return null;
+  }
+};
+
+const borrarBorrador = () => {
+  try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignorar */ }
+};
+
+export default function ImportadorBancario() {
+  const [paso, setPaso] = useState(1);
+  const [cargando, setCargando] = useState(false);
+
+  // Catálogos
+  const [comprobantes, setComprobantes] = useState([]);
+  const [cuentas, setCuentas] = useState([]);
+  const [terceros, setTerceros] = useState([]);
+  const [centros, setCentros] = useState([]);
+  const [reglas, setReglas] = useState([]);
+
+  // Selección de contexto
+  const [cuentaBanco, setCuentaBanco] = useState('');
+  const [comprobante, setComprobante] = useState('');
+  const [numInicial, setNumInicial] = useState(null);
+
+  // Ventana flotante de reglas de clasificación
+  const [mostrarReglas, setMostrarReglas] = useState(false);
+  const [reglaTercero, setReglaTercero] = useState('');
+  const [reglaPatron, setReglaPatron] = useState('');
+  const [reglaCuenta, setReglaCuenta] = useState('');
+  const [reglaCentroCosto, setReglaCentroCosto] = useState('');
+  const [reglaValor, setReglaValor] = useState('');
+  const [guardandoRegla, setGuardandoRegla] = useState(false);
+
+  // Archivo / mapeo
+  const [headers, setHeaders] = useState([]);
+  const [filas, setFilas] = useState([]);         // filas normalizadas (ya con monto/tipo)
+  const [mapeo, setMapeo] = useState({});
+  const [nombresExtra, setNombresExtra] = useState([]);
+
+  // Resultado del análisis + selección del usuario
+  const [analisis, setAnalisis] = useState([]);
+  const [seleccion, setSeleccion] = useState([]);
+
+  // Orden de la tabla del wizard (columna y dirección)
+  const [orden, setOrden] = useState({ campo: 'monto', dir: -1 });
+
+  // Filtro de la tabla del wizard por la columna Descripción.
+  const [filtroDescripcion, setFiltroDescripcion] = useState('');
+
+  // Borrador local (guardado/restaurado automáticamente)
+  const [borradorListo, setBorradorListo] = useState(false);
+  const [guardadoEn, setGuardadoEn] = useState(null);
+  const borradorRestaurado = useRef(false);
+  const borradorFinalizado = useRef(false);
+  const avisoCuota = useRef(false);
+
+  const fileRef = useRef(null);
+  const catalogoCargado = useRef(false);
+
+  const { data: prefs, guardar: guardarPrefs, estaListo: prefsListo } = usePreferencias();
+
+  const cargarCatalogos = (forzar = false) => {
+    if (catalogoCargado.current && !forzar) return;
+    catalogoCargado.current = true;
+    const tareas = [
+      getComprobantes().then(r => setComprobantes(r.data.results || r.data)).catch(() => {}),
+      getCuentas({ page_size: 10000 }).then(r => setCuentas(r.data.results || r.data)).catch(() => {}),
+      getTerceros({ page_size: 10000 }).then(r => setTerceros(r.data.results || r.data)).catch(() => {}),
+      getCentrosCosto().then(r => setCentros(r.data.results || r.data)).catch(() => {}),
+      getReglas({ page_size: 10000 }).then(r => setReglas(r.data.results || r.data)).catch(() => {}),
+    ];
+    if (forzar) {
+      Promise.allSettled(tareas).then(() => toast.success('Catálogos actualizados'));
+    }
+  };
+
+  useEffect(() => { cargarCatalogos(); }, []);
+
+  // Siguiente número de comprobante (último + 1) al seleccionar el comprobante.
+  useEffect(() => {
+    if (!comprobante) { setNumInicial(null); return; }
+    // Al restaurar un borrador se conserva el número que ya traía.
+    if (borradorRestaurado.current) { borradorRestaurado.current = false; return; }
+    getSiguienteNumero(comprobante)
+      .then(r => setNumInicial(r.data.siguiente || 1))
+      .catch(() => setNumInicial(null));
+  }, [comprobante]);
+
+  // Rehidratar parámetros guardados (cuenta del banco y comprobante).
+  // No pisa lo que ya venga restaurado de un borrador.
+  useEffect(() => {
+    if (!prefsListo || !prefs) return;
+    const g = prefs['importador_bancario'];
+    if (!g) return;
+    if (g.cuentaBanco) setCuentaBanco(v => v || g.cuentaBanco);
+    if (g.comprobante) setComprobante(v => v || g.comprobante);
+  }, [prefsListo]);
+
+  // Persistir parámetros (con debounce)
+  useEffect(() => {
+    if (!prefsListo || !guardarPrefs) return;
+    const t = setTimeout(() => {
+      guardarPrefs({ 'importador_bancario': { cuentaBanco, comprobante } });
+    }, 600);
+    return () => clearTimeout(t);
+  }, [cuentaBanco, comprobante, prefsListo]);
+
+  // ── Borrador: restaurar al abrir el importador ───────────────────────────
+  useEffect(() => {
+    const b = leerBorrador();
+    if (b) {
+      const tieneTrabajo = (b.filas && b.filas.length) || (b.paso && b.paso > 1);
+      if (tieneTrabajo) {
+        setPaso(b.paso || 1);
+        setCuentaBanco(b.cuentaBanco || '');
+        setComprobante(b.comprobante || '');
+        setNumInicial(b.numInicial ?? null);
+        setHeaders(b.headers || []);
+        setFilas((b.filas || []).map((f, i) => ({
+          ...f,
+          grupo: f.grupo || `g${i}`,
+          grupoTotal: f.grupoTotal != null ? f.grupoTotal : f.monto,
+        })));
+        setMapeo(b.mapeo || {});
+        setNombresExtra(b.nombresExtra || []);
+        setAnalisis(b.analisis || []);
+        setSeleccion(b.seleccion || []);
+        if (b.orden) setOrden(b.orden);
+        if (b.comprobante) borradorRestaurado.current = true;
+        if (b.guardadoEn) setGuardadoEn(b.guardadoEn);
+        toast.success(`Borrador restaurado: ${(b.filas || []).length} movimiento(s)`);
+      }
+    }
+    setBorradorListo(true);
+  }, []);
+
+  // ── Borrador: guardado automático ────────────────────────────────────────
+  const estadoBorrador = useMemo(() => ({
+    paso, cuentaBanco, comprobante, numInicial, headers, filas, mapeo, nombresExtra,
+    // Del análisis solo se necesita el estado y el % para el wizard.
+    analisis: analisis.map(a => ({ estado: a?.estado, mejor_precision: a?.mejor_precision })),
+    seleccion, orden,
+  }), [paso, cuentaBanco, comprobante, numInicial, headers, filas, mapeo,
+       nombresExtra, analisis, seleccion, orden]);
+
+  useEffect(() => {
+    if (!borradorListo || borradorFinalizado.current) return;
+    if (!filas.length && paso === 1) return;
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(DRAFT_KEY,
+          JSON.stringify({ ...estadoBorrador, version: 1, guardadoEn: Date.now() }));
+        setGuardadoEn(Date.now());
+      } catch {
+        if (!avisoCuota.current) {
+          avisoCuota.current = true;
+          toast.error('No se pudo guardar el borrador: los datos son demasiado grandes.');
+        }
+      }
+    }, 700);
+    return () => clearTimeout(t);
+  }, [estadoBorrador, borradorListo]);
+
+  // Guardado inmediato al cerrar/refrescar la pestaña (por si no dio el debounce).
+  const estadoBorradorRef = useRef(estadoBorrador);
+  useEffect(() => { estadoBorradorRef.current = estadoBorrador; }, [estadoBorrador]);
+  useEffect(() => {
+    const guardarAhora = () => {
+      const e = estadoBorradorRef.current;
+      if (borradorFinalizado.current) return;
+      if (!e.filas.length && e.paso === 1) return;
+      try {
+        localStorage.setItem(DRAFT_KEY,
+          JSON.stringify({ ...e, version: 1, guardadoEn: Date.now() }));
+      } catch { /* sin espacio: se ignora al cerrar */ }
+    };
+    window.addEventListener('beforeunload', guardarAhora);
+    return () => window.removeEventListener('beforeunload', guardarAhora);
+  }, []);
+
+
+  const parsearCSV = (texto) => {
+    const limpio = texto.replace(/^\uFEFF/, '').replace(/\r/g, '');
+    const lineas = limpio.split('\n').filter(l => l.trim());
+    if (!lineas.length) return { headers: [], filas: [] };
+    const sep = detectarSep(lineas[0]);
+    const headers = lineas[0].split(sep).map(h => h.trim());
+    const filas = lineas.slice(1).map(l => l.split(sep).map(v => v.trim().replace(/^"|"$/g, '')));
+    return { headers, filas };
+  };
+
+  const onFileChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const esExcel = /\.(xlsx|xls)$/i.test(file.name);
+    const reader = new FileReader();
+    if (esExcel) {
+      reader.onload = (ev) => {
+        const wb = XLSX.read(ev.target.result, { type: 'array' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        const headers = (aoa[0] || []).map(h => String(h).trim());
+        const filas = aoa.slice(1).map(r => headers.map((_, i) => String(r[i] ?? '').trim()));
+        aplicarArchivo(headers, filas);
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.onload = (ev) => {
+        const { headers, filas } = parsearCSV(ev.target.result);
+        aplicarArchivo(headers, filas);
+      };
+      reader.readAsText(file, 'UTF-8');
+    }
+    e.target.value = '';
+  };
+
+  const aplicarArchivo = (headers, filas) => {
+    const m = detectarMapeo(headers);
+    borradorFinalizado.current = false;
+    setFiltroDescripcion('');
+    setHeaders(headers);
+    setFilas(filas);
+    setMapeo(m);
+    const usados = new Set(Object.values(m));
+    setNombresExtra(headers.filter((h, i) => !usados.has(i) && !COLUMNAS_IGNORAR.includes(norm(h))));
+    setPaso(1);
+    toast.success(`Archivo leído: ${filas.length} fila(s), ${headers.length} columna(s)`);
+  };
+
+  const mapeoCompleto = mapeo.fecha != null && mapeo.transaction != null
+    && mapeo.monto != null;
+
+  const construirFilas = () => {
+    return filas.map((vals, i) => {
+      const get = (campo) => {
+        const idx = mapeo[campo];
+        return (idx != null && idx >= 0) ? String(vals[idx] ?? '').trim() : '';
+      };
+      // Una sola columna "Monto": positivo → ingreso (crédito),
+      // negativo → gasto (débito, anotado en positivo).
+      const montoRaw = parseMoney(get('monto'));
+      const tipo = montoRaw > 0 ? 'C' : montoRaw < 0 ? 'D' : '';
+      const monto = Math.abs(montoRaw);
+      const extra = {};
+      headers.forEach((h, hi) => {
+        if (Object.values(mapeo).includes(hi)) return;          // ya mapeada
+        if (COLUMNAS_IGNORAR.includes(norm(h))) return;          // se ignora
+        extra[h] = String(vals[hi] ?? '').trim();
+      });
+      return {
+        _idx: i,
+        fecha: parsearFecha(get('fecha')),
+        // "Transaction" actúa como descripción/concepto y
+        // "Communications" como referencia.
+        descripcion: get('transaction'),
+        referencia: get('communications'),
+        codepostal: get('codepostal'),
+        tipo,
+        monto,
+        numero_transaccion: get('numero_transaccion'),
+        cuenta_contraparte: get('cuenta_contraparte'),
+        extra,
+      };
+    });
+  };
+
+  const analizar = async () => {
+    const normalizadas = construirFilas();
+    const conMonto = normalizadas.filter(f => f.tipo);
+    if (!conMonto.length) { toast.error('No hay filas con monto válido'); return; }
+    if (normalizadas.some(f => !f.fecha)) { toast.error('Hay filas sin fecha válida'); return; }
+    setCargando(true);
+    try {
+      const r = await analizarExtracto({
+        filas: normalizadas.map(f => ({
+          descripcion: f.descripcion,
+          referencia: f.referencia,
+          cuenta_contraparte: f.cuenta_contraparte,
+          monto: f.tipo === 'D' ? -f.monto : f.monto,
+        })),
+      });
+      const res = r.data.filas || [];
+      borradorFinalizado.current = false;
+      setAnalisis(res);
+      // Cada fila pertenece a un grupo (movimiento original). Al dividir un
+      // monto, las partes comparten el mismo grupo.
+      setFilas(normalizadas.map((f, i) => ({
+        ...f, grupo: `g${i}`, grupoTotal: f.monto,
+      })));
+      setSeleccion(normalizadas.map((f, i) => {
+        const a = res[i] || {};
+        const auto = a.estado === 'auto' || a.estado === 'propuesta';
+        return {
+          tercero: auto && a.terceros?.[0] ? a.terceros[0].cedula : '',
+          cuenta: a.cuenta_sugerida || '',
+          centroCosto: a.centro_costo_sugerido || sugerirCentroCosto(f.codepostal, centros),
+          recordar: false,
+          terceroOk: false,
+          cuentaOk: false,
+          centroCostoOk: false,
+        };
+      }));
+      setPaso(2);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Error al analizar');
+    } finally { setCargando(false); }
+  };
+
+  const setSel = (i, campo, valor) =>
+    setSeleccion(s => s.map((x, j) => {
+      if (j !== i) return x;
+      const nuevo = { ...x, [campo]: valor };
+      // Al escribir en tercero/cuenta/centro de costo, se marca gestionado.
+      if (campo === 'tercero')      nuevo.terceroOk      = String(valor).trim() !== '';
+      if (campo === 'cuenta')       nuevo.cuentaOk       = String(valor).trim() !== '';
+      if (campo === 'centroCosto')  nuevo.centroCostoOk  = String(valor).trim() !== '';
+      return nuevo;
+    }));
+
+  // Orden de foco con Enter: tercero → cuenta → centro de costo → recordar.
+  const ORDEN_CAMPOS = ['tercero', 'cuenta', 'centroCosto', 'recordar'];
+
+  // Opciones para los autocompletar.
+  const opcionesTerceros = useMemo(() => terceros.map(t => ({ value: t.cedula, label: t.nombre_completo || t.cedula })), [terceros]);
+  const opcionesCuentas  = useMemo(() => cuentas.map(c => ({ value: c.codigo, label: c.descripcion })), [cuentas]);
+  const opcionesCentros  = useMemo(() => centros.map(c => ({ value: c.codigo, label: c.descripcion })), [centros]);
+
+  const enfocar = (tr, campo) => {
+    const el = tr?.querySelector(`[data-campo="${campo}"]`);
+    if (!el) return false;
+    el.focus();
+    if (el.select) el.select();
+    return true;
+  };
+
+  // Mover al mismo campo de la fila anterior/siguiente.
+  const navegarFila = (direccion) => {
+    const activo = document.activeElement;
+    const campo = activo?.dataset?.campo;
+    const tr = activo?.closest('tr');
+    if (!campo || !tr) return;
+    const destino = direccion === 'ArrowDown' ? tr.nextElementSibling : tr.previousElementSibling;
+    enfocar(destino, campo);
+  };
+
+  // Avanzar al siguiente campo (o primera celda de la fila siguiente).
+  const avanzarCampo = () => {
+    const activo = document.activeElement;
+    const campo = activo?.dataset?.campo;
+    const tr = activo?.closest('tr');
+    if (!campo || !tr) return;
+    const idx = ORDEN_CAMPOS.indexOf(campo);
+    if (idx >= 0 && idx < ORDEN_CAMPOS.length - 1) {
+      if (enfocar(tr, ORDEN_CAMPOS[idx + 1])) return;
+    }
+    enfocar(tr.nextElementSibling, 'tercero');
+  };
+
+  // Teclado del checkbox "Recordar" (sin lista): Enter avanza, flechas mueven fila.
+  const navegarTeclado = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); avanzarCampo(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); navegarFila(e.key); }
+  };
+
+  // ── Aprendizaje (reglas) ─────────────────────────────────────────────────
+  const guardarAprendizaje = () => {
+    seleccion.forEach((s, i) => {
+      const f = filas[i];
+      if (!s.recordar || !s.tercero || !s.cuenta) return;
+      const valor = f.tipo === 'D' ? -f.monto : f.monto;
+      const existente = reglas.find(rg =>
+        rg.tercero === s.tercero && rg.cuenta === s.cuenta &&
+        Number(rg.valor || 0) === Number(valor));
+      if (existente) {
+        // Si la regla ya existía pero aún no tiene centro de costo, se completa.
+        if (s.centroCosto && existente.centro_costo !== s.centroCosto) {
+          updateRegla(existente.id, { centro_costo: s.centroCosto })
+            .then(r => setReglas(x => x.map(rg => rg.id === existente.id ? r.data : rg)))
+            .catch(() => {});
+        }
+      } else {
+        const payload = { tercero: s.tercero, cuenta: s.cuenta, patron: '', valor };
+        if (s.centroCosto) payload.centro_costo = s.centroCosto;
+        createRegla(payload)
+          .then(r => setReglas(x => [...x, r.data]))
+          .catch(() => {});
+      }
+      if (f.cuenta_contraparte) {
+        createCuentaContraparte({ tercero: s.tercero, numero_cuenta: f.cuenta_contraparte })
+          .catch(() => {});
+      }
+    });
+  };
+
+  // ── Reglas: aplicación automática a filas no gestionadas ─────────────────
+  // Un movimiento está "gestionado" para la cuenta cuando su checkbox de
+  // cuenta está marcado; solo esos quedan fuera del llenado automático.
+  const valorConSigno = (f) => (f.tipo === 'D' ? -Number(f.monto) : Number(f.monto));
+
+  const coincideRegla = (f, s, regla) => {
+    if (regla.valor != null && regla.valor !== ''
+        && Number(regla.valor) !== valorConSigno(f)) return false;
+    // Igual que el backend: si la regla tiene tercero, manda el tercero.
+    if (regla.tercero) return String(s.tercero || '') === String(regla.tercero);
+    const palabras = String(regla.patron || '')
+      .split(/[,;]/).map(normalizarTexto).filter(Boolean);
+    if (!palabras.length) return false;
+    const texto = normalizarTexto(`${f.descripcion || ''} ${f.referencia || ''}`);
+    return palabras.some(p => texto.includes(p));
+  };
+
+  // Devuelve cuántos movimientos se llenaron.
+  const aplicarRegla = (regla) => {
+    if (!seleccion.length) return 0;
+    let aplicados = 0;
+    const nuevas = seleccion.map((s, i) => {
+      const f = filas[i];
+      if (!f || Array.isArray(f) || !f.tipo) return s;
+      if (s.cuentaOk) return s;                 // ya gestionado por el usuario
+      if (!coincideRegla(f, s, regla)) return s;
+      aplicados += 1;
+      const nueva = { ...s, cuenta: regla.cuenta, cuentaOk: true };
+      if (regla.centro_costo && !s.centroCostoOk) {
+        nueva.centroCosto = regla.centro_costo;
+        nueva.centroCostoOk = true;
+      }
+      return nueva;
+    });
+    if (aplicados > 0) setSeleccion(nuevas);
+    return aplicados;
+  };
+
+  const limpiarFormRegla = () => {
+    setReglaTercero('');
+    setReglaPatron('');
+    setReglaCuenta('');
+    setReglaCentroCosto('');
+    setReglaValor('');
+  };
+
+  const guardarRegla = async () => {
+    const tercero = reglaTercero.trim();
+    const patron = reglaPatron.trim();
+    const cuenta = reglaCuenta.trim();
+    if (!cuenta) { toast.error('Seleccione la cuenta de la regla'); return; }
+    if (!tercero && !patron) { toast.error('Indique un tercero o palabras clave'); return; }
+    setGuardandoRegla(true);
+    try {
+      const payload = { cuenta };
+      if (tercero) payload.tercero = tercero;
+      if (patron) payload.patron = patron;
+      if (reglaCentroCosto.trim()) payload.centro_costo = reglaCentroCosto.trim();
+      if (reglaValor !== '' && reglaValor != null) payload.valor = Number(reglaValor);
+      const r = await createRegla(payload);
+      setReglas(x => [...x, r.data]);
+      const aplicados = aplicarRegla(r.data);
+      limpiarFormRegla();
+      if (aplicados > 0) {
+        toast.success(`Regla guardada y aplicada a ${aplicados} movimiento(s)`);
+      } else {
+        toast.success('Regla guardada');
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Error al guardar la regla');
+    } finally {
+      setGuardandoRegla(false);
+    }
+  };
+
+  // ── Salida MoviCont (partida doble) ──────────────────────────────────────
+  // Cada movimiento original genera una línea por cada parte (cuenta del
+  // tercero) y una única línea del banco por el total.
+  const construirLineas = () => {
+    const lineas = [];
+    let num = numInicial || 1;
+
+    const grupos = new Map();
+    filas.forEach((f, i) => {
+      if (!f.tipo) return;
+      const s = seleccion[i] || {};
+      if (!s.cuenta) return;
+      const g = f.grupo || `g${i}`;
+      if (!grupos.has(g)) grupos.set(g, []);
+      grupos.get(g).push({ f, s });
+    });
+
+    grupos.forEach(partes => {
+      const base = partes[0].f;
+      const numComprob = num;
+      num += 1;
+      const anio = base.fecha ? base.fecha.slice(0, 4) : '';
+      const docRef = `Bank ${anio}-${base.numero_transaccion || numComprob}`.slice(0, 14);
+      const docSoporte = extraerDocSoporte([base.descripcion, base.referencia]);
+      const observacion = [base.descripcion, base.referencia].filter(Boolean).join(' ').slice(0, 200);
+      const tipo = base.tipo;
+      let item = 1;
+
+      // Partida doble: una línea por cada parte del movimiento.
+      partes.forEach(({ f, s }) => {
+        lineas.push({
+          cod_comprob: comprobante, num_comprob: numComprob, item_comprob: item++,
+          cuenta: s.cuenta, doc_ref: docRef, observacion,
+          cedula: s.tercero || null, centro_costo: s.centroCosto || null, doc_soporte: docSoporte,
+          vr_debitos: tipo === 'D' ? f.monto : 0,
+          vr_creditos: tipo === 'C' ? f.monto : 0,
+          fecha: f.fecha || base.fecha,
+        });
+      });
+
+      // Única línea del banco, por el total del movimiento original.
+      if (cuentaBanco) {
+        const total = Math.round(
+          partes.reduce((n, p) => n + (Number(p.f.monto) || 0), 0) * 100) / 100;
+        const s0 = partes[0].s;
+        lineas.push({
+          cod_comprob: comprobante, num_comprob: numComprob, item_comprob: item++,
+          cuenta: cuentaBanco, doc_ref: docRef, observacion,
+          cedula: s0.tercero || null, centro_costo: s0.centroCosto || null, doc_soporte: docSoporte,
+          vr_debitos: tipo === 'C' ? total : 0,
+          vr_creditos: tipo === 'D' ? total : 0,
+          fecha: base.fecha,
+        });
+      }
+    });
+    return lineas;
+  };
+
+  const pendientes = () => filas.filter((f, i) => {
+    if (!f.tipo) return false;
+    const s = seleccion[i] || {};
+    return !s.cuenta || !s.tercero;
+  }).length;
+
+  // Movimientos cuya cuenta aún no está marcada como gestionada.
+  const pendientesCuenta = useMemo(() => filas.reduce((n, f, i) => {
+    if (!f || Array.isArray(f) || !f.tipo) return n;
+    return n + ((seleccion[i] || {}).cuentaOk ? 0 : 1);
+  }, 0), [filas, seleccion]);
+
+  const lineasSalida = useMemo(() => (paso === 3 ? construirLineas() : []), [paso, filas, seleccion, cuentaBanco, comprobante, numInicial]);
+  const movimientosSalida = useMemo(() =>
+    new Set(lineasSalida.map(l => `${l.cod_comprob}|${l.num_comprob}`)).size, [lineasSalida]);
+
+  const descargarCSV = () => {
+    const enc = ['CodComprob', 'NumComprob', 'ItemComprob', 'Cuenta', 'DocRef', 'Observacion',
+      'Cedula', 'CentroCosto', 'DocSoporte', 'VrDebitos', 'VrCreditos', 'Fecha'];
+    const csv = [enc.join(',')];
+    lineasSalida.forEach(l => {
+      csv.push([l.cod_comprob, l.num_comprob, l.item_comprob, l.cuenta,
+        `"${l.doc_ref.replace(/"/g, '""')}"`,
+        `"${l.observacion.replace(/"/g, '""')}"`,
+        l.cedula || '', l.centro_costo || '',
+        `"${l.doc_soporte.replace(/"/g, '""')}"`,
+        l.vr_debitos, l.vr_creditos, l.fecha].join(','));
+    });
+    const blob = new Blob(["\uFEFF" + csv.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'extracto_movicont.csv' });
+    a.click();
+  };
+
+  const importar = async () => {
+    guardarAprendizaje();
+    if (!comprobante) { toast.error('Seleccione el comprobante'); return; }
+    if (!cuentaBanco) { toast.error('Seleccione la cuenta contable del banco'); return; }
+    setCargando(true);
+    try {
+      const r = await importarMovimientos({ modo: 'solo_nuevos', registros: lineasSalida });
+      toast.success(`${r.data.creados} creado(s), ${r.data.actualizados} actualizado(s), ${r.data.omitidos} omitido(s)`);
+      if (r.data.errores.length) {
+        // Si quedaron errores, se conserva el borrador para reintentar.
+        toast.error(`${r.data.errores.length} con error`);
+      } else {
+        borradorFinalizado.current = true;
+        borrarBorrador();
+        setGuardadoEn(null);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Error al importar');
+    } finally { setCargando(false); }
+  };
+
+  const limpiarTrabajo = () => {
+    setPaso(1); setFilas([]); setHeaders([]); setMapeo({});
+    setAnalisis([]); setSeleccion([]); setNombresExtra([]);
+    setFiltroDescripcion('');
+  };
+
+  const reiniciar = () => {
+    limpiarTrabajo();
+    setCuentaBanco(''); setComprobante('');
+    borrarBorrador();
+    setGuardadoEn(null);
+  };
+
+  const descartarBorrador = () => {
+    if (!window.confirm('¿Descartar el borrador guardado? Se perderán los movimientos y el avance de esta importación.')) return;
+    borrarBorrador();
+    limpiarTrabajo();
+    setGuardadoEn(null);
+    toast.success('Borrador descartado');
+  };
+
+  const terceroNombre = (ced) => terceros.find(t => t.cedula === ced)?.nombre_completo || '';
+
+  const alternarOrden = (campo) =>
+    setOrden(o => o.campo === campo ? { campo, dir: -o.dir } : { campo, dir: -1 });
+
+  // Índices de filas (filtrados por descripción y ordenados) sin romper la
+  // correspondencia con `seleccion` y `analisis`, que van por índice.
+  // Las partes de un movimiento dividido se mantienen juntas y en orden.
+  const indicesOrdenados = useMemo(() => {
+    const q = normalizarTexto(filtroDescripcion);
+    const arr = filas
+      .map((_, i) => i)
+      .filter(i => {
+        if (!q) return true;
+        const f = filas[i];
+        if (!f || Array.isArray(f)) return false;
+        return normalizarTexto(f.descripcion).includes(q);
+      });
+    const grupoDe = (i) => filas[i]?.grupo || `g${i}`;
+    const grupos = new Map();
+    arr.forEach(i => {
+      const g = grupoDe(i);
+      if (!grupos.has(g)) grupos.set(g, []);
+      grupos.get(g).push(i);
+    });
+    const lista = [...grupos.values()];
+    if (!orden.campo) return lista.flat();
+    const dir = orden.dir;
+    const nombre = (ced) => (terceros.find(t => t.cedula === ced)?.nombre_completo || ced || '').toLowerCase();
+    const clave = (i) => {
+      const f = filas[i], s = seleccion[i] || {};
+      switch (orden.campo) {
+        case 'monto': {
+          // Se ordena por el total del movimiento original, no por cada parte.
+          const total = f.grupoTotal != null ? f.grupoTotal : f.monto;
+          return f.tipo === 'D' ? -total : total;
+        }
+        case 'tercero':   return nombre(s.tercero);
+        case 'cuenta':    return s.cuenta || '';
+        case 'nrotrans':  return parseInt(f.numero_transaccion, 10) || 0;
+        default:          return 0;
+      }
+    };
+    lista.sort((ga, gb) => {
+      const ka = clave(ga[0]), kb = clave(gb[0]);
+      const cmp = (typeof ka === 'number' && typeof kb === 'number')
+        ? ka - kb : String(ka).localeCompare(String(kb));
+      return cmp * dir;
+    });
+    return lista.flat();
+  }, [filas, seleccion, orden, terceros, filtroDescripcion]);
+
+  const flechaOrden = (campo) =>
+    orden.campo === campo ? (orden.dir === -1 ? ' ↓' : ' ↑') : '';
+
+  // Conteos de los checkboxes "gestionado" sobre la lista visible.
+  const resumenVisibles = useMemo(() => {
+    const campos = ['tercero', 'cuenta', 'centroCosto'];
+    const r = {};
+    campos.forEach(c => { r[c] = { total: 0, marcados: 0 }; });
+    indicesOrdenados.forEach(i => {
+      const s = seleccion[i] || {};
+      campos.forEach(c => {
+        r[c].total += 1;
+        if (s[`${c}Ok`]) r[c].marcados += 1;
+      });
+    });
+    return r;
+  }, [indicesOrdenados, seleccion]);
+
+  // Marca/desmarca el checkbox "gestionado" de todas las filas visibles.
+  const marcarVisibles = (campo, valor) => {
+    const objetivo = campo === 'centroCosto' ? 'centroCostoOk' : `${campo}Ok`;
+    const visibles = new Set(indicesOrdenados);
+    setSeleccion(prev => prev.map((s, i) =>
+      visibles.has(i) ? { ...s, [objetivo]: valor } : s));
+  };
+
+  // Ctrl+D: copia el valor de la celda activa hacia abajo en la misma columna
+  // (solo Tercero, Cuenta y Centro de Costo), sobre la lista visible.
+  const rellenarAbajo = () => {
+    const activo = document.activeElement;
+    const campo = activo?.dataset?.campo;
+    const tr = activo?.closest('tr');
+    if (!campo || !tr || !['tercero', 'cuenta', 'centroCosto'].includes(campo)) return;
+    const idxActual = Number(tr.dataset.idx);
+    const pos = indicesOrdenados.indexOf(idxActual);
+    if (pos < 0) return;
+    const valor = (seleccion[idxActual] || {})[campo] ?? '';
+    const destino = indicesOrdenados.slice(pos + 1).filter(i => {
+      const f = filas[i];
+      return f && !Array.isArray(f) && f.tipo;
+    });
+    if (!destino.length) {
+      toast.info('No hay filas debajo para copiar');
+      return;
+    }
+    const conjunto = new Set(destino);
+    const ok = campo === 'centroCosto' ? 'centroCostoOk' : `${campo}Ok`;
+    const marcado = String(valor).trim() !== '';
+    setSeleccion(prev => prev.map((s, i) =>
+      conjunto.has(i) ? { ...s, [campo]: valor, [ok]: marcado } : s));
+    toast.success(`Copiado a ${destino.length} fila${destino.length !== 1 ? 's' : ''}`);
+  };
+
+  // Divide un movimiento en dos líneas (o ajusta la hermana si ya está
+  // dividido) conservando siempre el total original del movimiento.
+  const cambiarMonto = (i, nuevo) => {
+    const f = filas[i];
+    if (!f || !f.tipo) return;
+    const grupo = f.grupo || `g${i}`;
+    const idxPartes = filas.reduce((acc, x, j) => {
+      if (x && (x.grupo || `g${j}`) === grupo) acc.push(j);
+      return acc;
+    }, []);
+    const total = Math.round(idxPartes.reduce((n, j) => n + (Number(filas[j].monto) || 0), 0) * 100) / 100;
+    const valor = Math.round(nuevo * 100) / 100;
+
+    if (Math.abs(valor - Number(f.monto)) < 0.005) return;   // sin cambio
+
+    if (idxPartes.length <= 1) {
+      // Primera división: se crea la línea hermana con el resto.
+      if (valor <= 0 || valor >= total) {
+        toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(total)}`);
+        return;
+      }
+      const resto = Math.round((total - valor) * 100) / 100;
+      const original = { ...f, monto: valor, grupo, grupoTotal: total, dividido: true };
+      const hermana = { ...f, monto: resto, grupo, grupoTotal: total, dividido: true };
+      const selHermana = { ...(seleccion[i] || {}) };
+      const anaHermana = { ...(analisis[i] || {}) };
+      setFilas(prev => {
+        const copia = [...prev];
+        copia[i] = original;
+        copia.splice(i + 1, 0, hermana);
+        return copia;
+      });
+      setSeleccion(prev => {
+        const copia = [...prev];
+        copia.splice(i + 1, 0, selHermana);
+        return copia;
+      });
+      setAnalisis(prev => {
+        const copia = [...prev];
+        copia.splice(i + 1, 0, anaHermana);
+        return copia;
+      });
+      toast.success(`Movimiento dividido: ${formatMoney(valor)} + ${formatMoney(resto)}`);
+      return;
+    }
+
+    // Ya está dividido: se mantiene el total y se ajusta la línea hermana.
+    const hermana = idxPartes.find(j => j !== i);
+    if (hermana == null) return;
+    if (valor <= 0 || valor >= total) {
+      toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(total)}`);
+      return;
+    }
+    const resto = Math.round((total - valor) * 100) / 100;
+    setFilas(prev => prev.map((x, j) => {
+      if (j === i) return { ...x, monto: valor, grupo, grupoTotal: total, dividido: true };
+      if (j === hermana) return { ...x, monto: resto, grupo, grupoTotal: total, dividido: true };
+      return x;
+    }));
+  };
+
+  // Cantidad de movimientos originales (los divididos cuentan como uno).
+  const totalMovimientos = useMemo(() => {
+    const grupos = new Set();
+    filas.forEach((f, i) => {
+      if (f && !Array.isArray(f) && f.tipo) grupos.add(f.grupo || `g${i}`);
+    });
+    return grupos.size;
+  }, [filas]);
+
+  return (
+    <div className="card border-0 shadow-sm">
+      <div className="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div className="d-flex align-items-center gap-2 flex-grow-1" style={{ minWidth: 0 }}>
+          <span className="fw-semibold text-nowrap">
+            <i className="bi bi-bank me-2 text-success"></i>Importar Extracto Bancario
+            {filas.length > 0 && (
+              <span className="text-muted fw-normal ms-2">
+                — {totalMovimientos} movimiento{totalMovimientos !== 1 ? 's' : ''}
+                {filas.length > totalMovimientos && ` (${filas.length} líneas)`}
+              </span>
+            )}
+          </span>
+          {paso === 2 && filas.length > 0 && (
+            <div className="input-group input-group-sm" style={{ maxWidth: 340 }}>
+              <span className="input-group-text bg-white"><i className="bi bi-search"></i></span>
+              <input type="search" className="form-control" placeholder="Filtrar por descripción..."
+                value={filtroDescripcion}
+                onChange={e => setFiltroDescripcion(e.target.value)} />
+              {filtroDescripcion && (
+                <button className="btn btn-outline-secondary" type="button"
+                  title="Limpiar filtro" onClick={() => setFiltroDescripcion('')}>
+                  <i className="bi bi-x-lg"></i>
+                </button>
+              )}
+            </div>
+          )}
+          {paso === 2 && filtroDescripcion && (
+            <span className="text-muted small text-nowrap">
+              {indicesOrdenados.length} de {filas.length}
+            </span>
+          )}
+        </div>
+        <div className="d-flex align-items-center gap-2">
+          {guardadoEn && (filas.length > 0 || paso > 1) && (
+            <span className="badge bg-success-subtle text-success border border-success-subtle fw-normal"
+              title="El avance se guarda automáticamente en este navegador">
+              <i className="bi bi-cloud-check me-1"></i>
+              Borrador guardado {new Date(guardadoEn).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          )}
+          {(filas.length > 0 || paso > 1) && (
+            <button className="btn btn-outline-danger btn-sm" onClick={descartarBorrador}
+              title="Eliminar el borrador y empezar de cero">
+              <i className="bi bi-trash me-1"></i>Descartar borrador
+            </button>
+          )}
+          <button className="btn btn-outline-primary btn-sm" onClick={() => setMostrarReglas(true)}
+            title="Crear reglas y aplicarlas a los movimientos sin gestionar">
+            <i className="bi bi-tags me-1"></i>Reglas
+          </button>
+          <button className="btn btn-outline-secondary btn-sm" onClick={() => cargarCatalogos(true)}>
+            <i className="bi bi-arrow-clockwise me-1"></i>Recargar catálogos
+          </button>
+        </div>
+      </div>
+
+      <div className="card-body">
+        {/* Datalist de cuentas (para "Cuenta contable del banco" del paso 1) */}
+        <datalist id="b-cuentas">
+          {cuentas.map(c => <option key={c.codigo} value={c.codigo}>{c.descripcion}</option>)}
+        </datalist>
+
+        {/* ── PASO 1: carga + contexto + mapeo ── */}
+        {paso === 1 && (
+          <div>
+            <div className="alert alert-info border-0 mb-3">
+              <i className="bi bi-info-circle me-2"></i>
+              Suba el CSV o Excel del banco. Las columnas se detectan por el nombre del encabezado
+              y puede corregir el mapeo manualmente.
+            </div>
+
+            <div className="row g-3 mb-3">
+              <div className="col-md-4">
+                <label className="form-label small fw-semibold mb-1">Cuenta contable del banco</label>
+                <input className="form-control form-control-sm" list="b-cuentas"
+                  value={cuentaBanco}
+                  placeholder="Código de cuenta"
+                  onChange={e => setCuentaBanco(e.target.value)} />
+                <div className="small text-muted">{cuentas.find(c => c.codigo === cuentaBanco)?.descripcion || ''}</div>
+              </div>
+              <div className="col-md-4">
+                <label className="form-label small fw-semibold mb-1">Comprobante contable</label>
+                <select className="form-select form-select-sm" value={comprobante}
+                  onChange={e => setComprobante(e.target.value)}>
+                  <option value="">Seleccionar...</option>
+                  {comprobantes.map(c => (
+                    <option key={c.codigo} value={c.codigo}>{c.codigo} — {c.descripcion}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-md-4">
+                <label className="form-label small fw-semibold mb-1">Archivo</label>
+                <div className="border rounded p-2 text-center" style={{ borderStyle: 'dashed', cursor: 'pointer' }}
+                  onClick={() => fileRef.current?.click()}>
+                  <i className="bi bi-cloud-upload text-success me-1"></i>
+                  <span className="small">CSV o Excel (.xlsx)</span>
+                  <input type="file" ref={fileRef} accept=".csv,.txt,.tsv,.xlsx,.xls"
+                    className="d-none" onChange={onFileChange} />
+                </div>
+              </div>
+            </div>
+
+            {headers.length > 0 && (
+              <div className="card bg-light border-0 mb-3">
+                <div className="card-body py-2">
+                  <div className="fw-semibold small mb-2">Mapeo de columnas (detectado)</div>
+                  <div className="row g-2">
+                    {CAMPOS.map(c => (
+                      <div key={c.id} className="col-md-3">
+                        <label className="form-label small mb-1">{c.label}</label>
+                        <select className="form-select form-select-sm"
+                          value={mapeo[c.id] ?? ''}
+                          onChange={e => setMapeo(m => ({ ...m, [c.id]: e.target.value === '' ? null : Number(e.target.value) }))}>
+                          <option value="">(ninguna)</option>
+                          {headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                  {!mapeoCompleto && (
+                    <div className="text-danger small mt-2">
+                      <i className="bi bi-exclamation-triangle me-1"></i>
+                      Se requiere al menos Fecha, Descripción y una columna de Débito o Crédito.
+                    </div>
+                  )}
+                  {nombresExtra.length > 0 && (
+                    <div className="text-muted small mt-2">
+                      <i className="bi bi-files me-1"></i>
+                      Columnas extra (solo de apoyo, no se importan): {nombresExtra.join(', ')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {headers.length > 0 && (
+              <div className="d-flex justify-content-end gap-2">
+                <button className="btn btn-primary px-4" onClick={analizar} disabled={cargando || !mapeoCompleto}>
+                  {cargando ? <><span className="spinner-border spinner-border-sm me-1"></span>Analizando...</>
+                    : <><i className="bi bi-stars me-1"></i>Analizar y emparejar terceros</>}
+                </button>
+              </div>
+            )}
+
+          </div>
+        )}
+
+        {/* ── PASO 2: wizard ── */}
+        {paso === 2 && (
+          <div>
+            <div className="table-responsive" style={{ maxHeight: '60vh' }}>
+              <table className="table table-sm table-hover mb-0 align-top">
+                <thead className="table-dark sticky-top">
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Descripción</th>
+                    <th className="text-end" style={{ cursor: 'pointer' }} title="Ordenar por número de transacción"
+                      onClick={() => alternarOrden('nrotrans')}>Nº Trans{flechaOrden('nrotrans')}</th>
+                    <th className="text-end" style={{ cursor: 'pointer' }} title="Ordenar por monto"
+                      onClick={() => alternarOrden('monto')}>Monto{flechaOrden('monto')}</th>
+                    <th style={{ cursor: 'pointer' }} title="Ordenar por tercero"
+                      onClick={() => alternarOrden('tercero')}>
+                      <div className="d-flex align-items-center gap-1">
+                        <CheckTodos total={resumenVisibles.tercero.total}
+                          marcados={resumenVisibles.tercero.marcados}
+                          onChange={v => marcarVisibles('tercero', v)}
+                          titulo="Marcar todos los terceros visibles" />
+                        <span>Tercero{flechaOrden('tercero')}</span>
+                      </div>
+                    </th>
+                    <th style={{ cursor: 'pointer' }} title="Ordenar por cuenta"
+                      onClick={() => alternarOrden('cuenta')}>
+                      <div className="d-flex align-items-center gap-1">
+                        <CheckTodos total={resumenVisibles.cuenta.total}
+                          marcados={resumenVisibles.cuenta.marcados}
+                          onChange={v => marcarVisibles('cuenta', v)}
+                          titulo="Marcar todas las cuentas visibles" />
+                        <span>Cuenta{flechaOrden('cuenta')}</span>
+                      </div>
+                    </th>
+                    <th>
+                      <div className="d-flex align-items-center gap-1">
+                        <CheckTodos total={resumenVisibles.centroCosto.total}
+                          marcados={resumenVisibles.centroCosto.marcados}
+                          onChange={v => marcarVisibles('centroCosto', v)}
+                          titulo="Marcar todos los centros de costo visibles" />
+                        <span>C. Costo</span>
+                      </div>
+                    </th>
+                    <th className="text-center">%</th>
+                    <th className="text-center">Recordar</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {indicesOrdenados.map(i => {
+                    const f = filas[i];
+                    const a = analisis[i] || {};
+                    const s = seleccion[i] || {};
+                    const color = a.estado === 'auto' ? 'success' : a.estado === 'propuesta' ? 'warning' : 'danger';
+                    const infoExtra = Object.entries(f.extra)
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .filter(Boolean).join('\n');
+                    return (
+                      <tr key={i} data-idx={i} className={!f.tipo ? 'table-light text-muted' : ''}>
+                        <td className="small text-nowrap">{f.fecha}</td>
+                        <td className="small" title={infoExtra}>
+                          <span>{f.descripcion}</span>
+                          {f.referencia && <span className="text-muted"> · {f.referencia}</span>}
+                          {infoExtra && (
+                            <i className="bi bi-card-list ms-1 text-muted" title={infoExtra}></i>
+                          )}
+                        </td>
+                        <td className="small text-end text-nowrap">{f.numero_transaccion}</td>
+                        <td className="small text-end" style={{ minWidth: 175 }}>
+                          {f.tipo
+                            ? <MontoEditable valor={f.monto} tipo={f.tipo}
+                                onCommit={(v) => cambiarMonto(i, v)} />
+                            : '—'}
+                          {f.dividido && (
+                            <div className="text-muted" style={{ fontSize: 10 }}>
+                              total {formatMoney(f.grupoTotal)}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ minWidth: 220 }}>
+                          <div className="d-flex align-items-center gap-1">
+                            <input type="checkbox" className="form-check-input flex-shrink-0 mt-0"
+                              title="Tercero gestionado"
+                              checked={!!s.terceroOk}
+                              onChange={e => setSel(i, 'terceroOk', e.target.checked)} />
+                            <Autocompletar
+                              campo="tercero"
+                              value={s.tercero}
+                              onChange={(v) => setSel(i, 'tercero', v)}
+                              options={opcionesTerceros}
+                              placeholder="Cédula"
+                              onNavegarFila={navegarFila}
+                              onAvanzar={avanzarCampo}
+                              onRellenarAbajo={rellenarAbajo} />
+                          </div>
+                          <div className="small text-muted">{terceroNombre(s.tercero)}</div>
+                        </td>
+                        <td style={{ minWidth: 190 }}>
+                          <div className="d-flex align-items-center gap-1">
+                            <input type="checkbox" className="form-check-input flex-shrink-0 mt-0"
+                              title="Cuenta gestionada"
+                              checked={!!s.cuentaOk}
+                              onChange={e => setSel(i, 'cuentaOk', e.target.checked)} />
+                            <Autocompletar
+                              campo="cuenta"
+                              value={s.cuenta}
+                              onChange={(v) => setSel(i, 'cuenta', v)}
+                              options={opcionesCuentas}
+                              placeholder="Cuenta"
+                              onNavegarFila={navegarFila}
+                              onAvanzar={avanzarCampo}
+                              onRellenarAbajo={rellenarAbajo} />
+                          </div>
+                          <div className="small text-muted">
+                            {f.tipo === 'D'
+                              ? <span className="badge bg-danger-subtle text-danger me-1" style={{ fontSize: 10 }}>Sugerido: Gasto (5)</span>
+                              : f.tipo === 'C'
+                                ? <span className="badge bg-success-subtle text-success me-1" style={{ fontSize: 10 }}>Sugerido: Ingreso (4)</span>
+                                : null}
+                            {cuentas.find(c => c.codigo === s.cuenta)?.descripcion || ''}
+                          </div>
+                        </td>
+                        <td style={{ minWidth: 150 }}>
+                          <div className="d-flex align-items-center gap-1">
+                            <input type="checkbox" className="form-check-input flex-shrink-0 mt-0"
+                              title="Centro de costo gestionado"
+                              checked={!!s.centroCostoOk}
+                              onChange={e => setSel(i, 'centroCostoOk', e.target.checked)} />
+                            <Autocompletar
+                              campo="centroCosto"
+                              value={s.centroCosto}
+                              onChange={(v) => setSel(i, 'centroCosto', v)}
+                              options={opcionesCentros}
+                              placeholder="C. Costo"
+                              onNavegarFila={navegarFila}
+                              onAvanzar={avanzarCampo}
+                              onRellenarAbajo={rellenarAbajo} />
+                          </div>
+                          <div className="small text-muted">
+                            {centros.find(c => c.codigo === s.centroCosto)?.descripcion || ''}
+                          </div>
+                          {f.codepostal && (
+                            <div className="text-muted" style={{ fontSize: 10 }}>
+                              <i className="bi bi-geo-alt me-1"></i>{f.codepostal}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-center">
+                          <span className={`badge bg-${color}`}>{a.mejor_precision || 0}%</span>
+                        </td>
+                        <td className="text-center">
+                          <input type="checkbox" className="form-check-input"
+                            data-campo="recordar"
+                            checked={!!s.recordar}
+                            onChange={e => setSel(i, 'recordar', e.target.checked)}
+                            onKeyDown={navegarTeclado} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="text-muted small mt-2">
+              <i className="bi bi-keyboard me-1"></i>
+              <kbd>Enter</kbd> avanza al siguiente campo · <kbd>↑</kbd>/<kbd>↓</kbd> cambia de fila ·
+              {' '}<kbd>Ctrl</kbd>+<kbd>D</kbd> copia el valor de Tercero, Cuenta o C. Costo hacia abajo en la lista visible.
+              {' '}<kbd>Enter</kbd> al editar un monto divide el movimiento en dos líneas que suman el total.
+            </div>
+
+            <div className="d-flex justify-content-between mt-3">
+              <button className="btn btn-outline-secondary" onClick={reiniciar}>
+                <i className="bi bi-arrow-left me-1"></i>Volver
+              </button>
+              <button className="btn btn-success px-4" disabled={pendientes() > 0}
+                onClick={() => { guardarAprendizaje(); setPaso(3); }}>
+                <i className="bi bi-arrow-right me-1"></i>Generar salida ({pendientes() === 0 ? 'listo' : `${pendientes()} pendientes`})
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ── PASO 3: salida ── */}
+        {paso === 3 && (
+          <div>
+            <div className="alert alert-success border-0 mb-3">
+              <i className="bi bi-check2-circle me-2"></i>
+              {lineasSalida.length} línea(s) generadas para {movimientosSalida} movimiento(s)
+              {' '}en formato MoviCont (una línea de banco por movimiento).
+            </div>
+
+            <div className="table-responsive" style={{ maxHeight: '55vh' }}>
+              <table className="table table-sm table-bordered mb-0">
+                <thead className="table-dark sticky-top">
+                  <tr>
+                    <th>Comprob</th><th>Núm</th><th>Item</th><th>Cuenta</th><th>DocRef</th>
+                    <th>Observación</th><th>Cédula</th><th>C. Costo</th><th>DocSoporte</th>
+                    <th className="text-end">Débito</th><th className="text-end">Crédito</th><th>Fecha</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lineasSalida.map((l, i) => (
+                    <tr key={i}>
+                      <td className="small"><code>{l.cod_comprob}</code></td>
+                      <td className="small text-end">{l.num_comprob}</td>
+                      <td className="small text-end">{l.item_comprob}</td>
+                      <td className="small"><code>{l.cuenta}</code></td>
+                      <td className="small">{l.doc_ref}</td>
+                      <td className="small">{l.observacion}</td>
+                      <td className="small">{l.cedula}</td>
+                      <td className="small"><code>{l.centro_costo}</code></td>
+                      <td className="small">{l.doc_soporte}</td>
+                      <td className="small text-end">{l.vr_debitos ? formatMoney(l.vr_debitos) : ''}</td>
+                      <td className="small text-end">{l.vr_creditos ? formatMoney(l.vr_creditos) : ''}</td>
+                      <td className="small">{l.fecha}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="d-flex gap-2 mt-3 justify-content-end">
+              <button className="btn btn-outline-secondary" onClick={() => setPaso(2)}>
+                <i className="bi bi-arrow-left me-1"></i>Volver
+              </button>
+              <button className="btn btn-outline-primary" onClick={descargarCSV} disabled={!lineasSalida.length}>
+                <i className="bi bi-download me-1"></i>Descargar CSV
+              </button>
+              <button className="btn btn-success px-4" onClick={importar} disabled={cargando || !lineasSalida.length}>
+                {cargando ? <><span className="spinner-border spinner-border-sm me-1"></span>Importando...</>
+                  : <><i className="bi bi-upload me-1"></i>Importar a MoviCont</>}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── Ventana flotante: Reglas de clasificación ── */}
+      {mostrarReglas && (
+        <div className="position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-start"
+          style={{ background: 'rgba(0,0,0,0.45)', zIndex: 1055, padding: '48px 16px', overflowY: 'auto' }}
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setMostrarReglas(false); }}>
+          <div className="bg-white rounded shadow" style={{ width: 'min(980px, 100%)' }}>
+            <div className="d-flex justify-content-between align-items-center border-bottom px-3 py-2">
+              <span className="fw-semibold">
+                <i className="bi bi-tags me-2 text-primary"></i>Reglas de clasificación
+              </span>
+              <button className="btn btn-sm btn-outline-secondary" onClick={() => setMostrarReglas(false)}
+                title="Cerrar">
+                <i className="bi bi-x-lg"></i>
+              </button>
+            </div>
+
+            <div className="p-3">
+              <div className="alert alert-light border py-2 px-3 small mb-3">
+                <i className="bi bi-info-circle me-1 text-primary"></i>
+                La regla se aplicará automáticamente a los movimientos cuya <strong>cuenta</strong> aún
+                no esté marcada como gestionada, incluido su <strong>centro de costo</strong> si lo tiene.
+                {paso >= 2 && <> Quedan <strong>{pendientesCuenta}</strong> por gestionar.</>}
+              </div>
+
+              <div className="fw-semibold small mb-2">Nueva regla</div>
+              <div className="row g-2 align-items-end">
+                <div className="col-md-3">
+                  <label className="form-label small mb-1">Tercero (opcional)</label>
+                  <Autocompletar campo="regla-tercero" value={reglaTercero}
+                    onChange={setReglaTercero} options={opcionesTerceros}
+                    placeholder="Cédula" />
+                </div>
+                <div className="col-md-3">
+                  <label className="form-label small mb-1">Palabras clave (opcional)</label>
+                  <input className="form-control form-control-sm" value={reglaPatron}
+                    placeholder="diezmo, diezmos, tiende, dime"
+                    onChange={e => setReglaPatron(e.target.value)} />
+                </div>
+                <div className="col-md-3">
+                  <label className="form-label small mb-1">Cuenta</label>
+                  <Autocompletar campo="regla-cuenta" value={reglaCuenta}
+                    onChange={setReglaCuenta} options={opcionesCuentas}
+                    placeholder="Código o descripción" />
+                </div>
+                <div className="col-md-3">
+                  <label className="form-label small mb-1">Centro de costo (opcional)</label>
+                  <Autocompletar campo="regla-centroCosto" value={reglaCentroCosto}
+                    onChange={setReglaCentroCosto} options={opcionesCentros}
+                    placeholder="Código o descripción" />
+                </div>
+              </div>
+              <div className="row g-2 align-items-end mt-1">
+                <div className="col-md-4">
+                  <label className="form-label small mb-1">Valor exacto (opcional)</label>
+                  <input type="number" step="0.01" className="form-control form-control-sm"
+                    value={reglaValor} placeholder="Vacío = cualquier monto"
+                    onChange={e => setReglaValor(e.target.value)} />
+                </div>
+                <div className="col-md-8 d-flex justify-content-end">
+                  <button className="btn btn-primary btn-sm px-3" onClick={guardarRegla}
+                    disabled={guardandoRegla || !reglaCuenta.trim()
+                      || (!reglaTercero.trim() && !reglaPatron.trim())}>
+                    {guardandoRegla
+                      ? <><span className="spinner-border spinner-border-sm me-1"></span>Guardando...</>
+                      : <><i className="bi bi-plus-lg me-1"></i>Guardar regla</>}
+                  </button>
+                </div>
+              </div>
+              <div className="text-muted small mt-1">
+                Si indica palabras clave, basta con que una aparezca en la descripción o referencia.
+                Con tercero, la regla se aplica a los movimientos de ese tercero.
+              </div>
+
+              {reglas.length > 0 && (
+                <div className="mt-3">
+                  <div className="fw-semibold small mb-2">Reglas guardadas ({reglas.length})</div>
+                  <div className="table-responsive" style={{ maxHeight: 300 }}>
+                    <table className="table table-sm mb-0">
+                      <thead className="table-light">
+                        <tr>
+                          <th>Tercero</th><th>Concepto</th><th>Cuenta</th>
+                          <th>Centro de costo</th>
+                          <th className="text-end">Valor</th><th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {reglas.map(rg => (
+                          <tr key={rg.id}>
+                            <td className="small">{rg.tercero ? `${rg.tercero} — ${rg.tercero_nombre}` : ''}</td>
+                            <td className="small"><code>{rg.patron}</code></td>
+                            <td className="small"><code>{rg.cuenta}</code> {rg.cuenta_descripcion}</td>
+                            <td className="small">
+                              {rg.centro_costo
+                                ? <><code>{rg.centro_costo}</code> {rg.centro_costo_descripcion}</>
+                                : ''}
+                            </td>
+                            <td className="small text-end">{rg.valor != null ? formatMoney(rg.valor) : ''}</td>
+                            <td className="text-end">
+                              <button className="btn btn-sm btn-outline-danger" onClick={() =>
+                                deleteRegla(rg.id).then(() => setReglas(x => x.filter(r => r.id !== rg.id))).catch(() => {})}>
+                                <i className="bi bi-trash"></i>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

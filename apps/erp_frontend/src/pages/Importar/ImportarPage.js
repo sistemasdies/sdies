@@ -9,6 +9,7 @@ import ImportadorComprobantes      from './ImportadorComprobantes';
 import ImportadorPlantillas        from './ImportadorPlantillas';
 import ImportadorDetallePlantillas from './ImportadorDetallePlantillas';
 import ImportadorMoviCont          from './ImportadorMoviCont';
+import ImportadorBancario          from './ImportadorBancario';
 import ImportadorMembresia        from './ImportadorMembresia';
 import ImportadorCargos           from './ImportadorCargos';
 import ImportadorAreasTrabajo     from './ImportadorAreasTrabajo';
@@ -32,6 +33,7 @@ const MODULOS = [
   { id: 'centros_costo',    label: 'Centros de Costo',       icon: 'bi-bullseye',     color: 'warning' },
   { id: 'comprobantes',     label: 'Comprobantes',           icon: 'bi-receipt',      color: 'info'    },
   { id: 'movicont',         label: 'Movimientos (MoviCont)', icon: 'bi-journal-arrow-up', color: 'success' },
+  { id: 'bancario',         label: 'Extracto Bancario',      icon: 'bi-bank',             color: 'info'    },
   { id: 'plantillas',       label: 'Títulos de Plantillas',  icon: 'bi-journals',     color: 'success' },
   { id: 'det_plantillas',   label: 'Detalles de Plantillas', icon: 'bi-list-ul',      color: 'primary' },
 ];
@@ -73,6 +75,7 @@ export default function ImportarPage() {
         {activo === 'activos_fijos'  && <ImportadorActivos />}        {activo === 'centros_costo'  && <ImportadorCentrosCosto />}
         {activo === 'comprobantes'   && <ImportadorComprobantes />}
         {activo === 'movicont'       && <ImportadorMoviCont />}
+        {activo === 'bancario'       && <ImportadorBancario />}
         {activo === 'plantillas'     && <ImportadorPlantillas />}
         {activo === 'det_plantillas' && <ImportadorDetallePlantillas />}
       </div>
