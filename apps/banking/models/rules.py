@@ -4,12 +4,17 @@ from apps.core.models.base import BaseModel
 
 
 class ReglaClasificacion(BaseModel):
-    """Regla para sugerir la cuenta contable de un movimiento bancario.
+    """Regla para clasificar un movimiento bancario.
 
     Dos modalidades (al menos una debe estar presente):
-      - `tercero`: cuenta por defecto para ese tercero.
-      - `patron`:  keyword/concepto que, si aparece en la descripción del
-                   movimiento, sugiere la cuenta (independiente del tercero).
+      - `patron`: palabras/frases clave separadas por coma. Si alguna aparece
+                  (como palabra o frase completa y contigua) en la descripción
+                  o referencia, la regla asigna sus salidas: `tercero`,
+                  `cuenta` y/o `centro_costo` (los tres opcionales).
+      - `tercero` sin `patron`: regla por tercero (la crea "Recordar"). El
+                  tercero es el criterio; asigna `cuenta` y/o `centro_costo`.
+
+    Las salidas son opcionales: una regla puede definir 1, 2 o las 3.
     """
     tercero   = models.ForeignKey(
         'accounting.Tercero', null=True, blank=True,
@@ -17,8 +22,9 @@ class ReglaClasificacion(BaseModel):
         related_name='reglas_bancarias')
     patron    = models.CharField(max_length=120, blank=True)
     cuenta    = models.ForeignKey(
-        'accounting.Cuenta', on_delete=models.CASCADE,
-        to_field='codigo', related_name='reglas_bancarias')
+        'accounting.Cuenta', null=True, blank=True,
+        on_delete=models.CASCADE, to_field='codigo',
+        related_name='reglas_bancarias')
     prioridad = models.IntegerField(default=0)
     valor     = models.DecimalField(
         max_digits=14, decimal_places=2, null=True, blank=True,
@@ -37,9 +43,13 @@ class ReglaClasificacion(BaseModel):
         verbose_name_plural = 'Reglas de clasificación bancaria'
 
     def __str__(self):
-        if self.tercero_id:
-            return f"Tercero {self.tercero_id} -> {self.cuenta_id}"
-        return f"'{self.patron}' -> {self.cuenta_id}"
+        salidas = ', '.join(filter(None, [
+            f"tercero {self.tercero_id}" if self.tercero_id else '',
+            f"cuenta {self.cuenta_id}" if self.cuenta_id else '',
+            f"c.costo {self.centro_costo_id}" if self.centro_costo_id else '',
+        ])) or 'sin salidas'
+        criterio = f"'{self.patron}'" if self.patron else f"tercero {self.tercero_id}"
+        return f"{criterio} -> {salidas}"
 
 
 class CuentaContraparte(BaseModel):

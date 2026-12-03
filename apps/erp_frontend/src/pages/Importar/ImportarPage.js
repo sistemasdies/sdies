@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
-import PageHeader from '../../components/common/PageHeader';
 import ImportadorCuentas           from './ImportadorCuentas';
 import ImportadorTerceros          from './ImportadorTerceros';
 import ImportadorCentrosCosto      from './ImportadorCentrosCosto';
@@ -43,11 +42,8 @@ export default function ImportarPage() {
 
   return (
     <MainLayout>
-      <TopBar title="Importar Datos" />
-      <div className="p-4">
-        <PageHeader title="Importar Datos"
-          subtitle="Carga masiva desde archivos CSV" />
-
+      <TopBar title="Importar datos: Carga de archivos csv" />
+      <div className="px-4 pb-4">
         <div className="card border-0 shadow-sm mb-4">
           <div className="card-body p-2">
             <div className="d-flex gap-2 flex-wrap">

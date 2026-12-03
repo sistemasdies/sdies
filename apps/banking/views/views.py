@@ -129,7 +129,7 @@ class AnalizarExtractoView(APIView):
                       else 'manual')
 
             tercero_cedula = candidatos[0]['cedula'] if candidatos else ''
-            cuenta_cod, centro_costo_cod, origen = conciliacion.sugerir_cuenta(
+            cuenta_cod, centro_costo_cod, tercero_sug, origen = conciliacion.sugerir_cuenta(
                 descripcion, referencia, tercero_cedula, monto,
                 por_tercero, por_patron)
 
@@ -140,6 +140,7 @@ class AnalizarExtractoView(APIView):
                 'cuenta_sugerida': cuenta_cod or None,
                 'cuenta_descripcion': descripciones.get(cuenta_cod, ''),
                 'centro_costo_sugerido': centro_costo_cod or None,
+                'tercero_sugerido': tercero_sug or None,
                 'origen_cuenta': origen,
             })
 

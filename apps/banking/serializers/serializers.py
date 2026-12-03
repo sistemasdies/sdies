@@ -69,9 +69,31 @@ class ReglaClasificacionSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
     def validate(self, attrs):
-        if not attrs.get('tercero') and not (attrs.get('patron') or '').strip():
+        def valor(campo):
+            if campo in attrs:
+                return attrs.get(campo)
+            return getattr(self.instance, campo, None) if self.instance else None
+
+        patron   = (valor('patron') or '').strip()
+        tercero  = valor('tercero')
+        cuenta   = valor('cuenta')
+        centro   = valor('centro_costo')
+
+        if not patron and not tercero:
             raise serializers.ValidationError(
-                'Indique un tercero o un patrón (concepto) para la regla.')
+                'Indique palabras clave o un tercero para la regla.')
+
+        if patron:
+            # El patrón es el criterio; tercero, cuenta y centro de costo son
+            # salidas opcionales. Debe definir al menos una.
+            if not (tercero or cuenta or centro):
+                raise serializers.ValidationError(
+                    'Indique al menos un campo a asignar (tercero, cuenta o '
+                    'centro de costo).')
+        elif not (cuenta or centro):
+            # Regla por tercero (criterio): debe asignar cuenta y/o c. costo.
+            raise serializers.ValidationError(
+                'Indique al menos una cuenta o un centro de costo para la regla.')
         return attrs
 
     def create(self, validated_data):

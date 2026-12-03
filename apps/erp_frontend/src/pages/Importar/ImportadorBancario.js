@@ -358,6 +358,7 @@ export default function ImportadorBancario() {
   const [reglaCentroCosto, setReglaCentroCosto] = useState('');
   const [reglaValor, setReglaValor] = useState('');
   const [guardandoRegla, setGuardandoRegla] = useState(false);
+  const [reglaEditando, setReglaEditando] = useState(null);   // id de la regla en edición
 
   // Archivo / mapeo
   const [headers, setHeaders] = useState([]);
@@ -365,15 +366,30 @@ export default function ImportadorBancario() {
   const [mapeo, setMapeo] = useState({});
   const [nombresExtra, setNombresExtra] = useState([]);
 
-  // Resultado del análisis + selección del usuario
-  const [analisis, setAnalisis] = useState([]);
+  // Selección del usuario para cada fila del análisis.
   const [seleccion, setSeleccion] = useState([]);
 
   // Orden de la tabla del wizard (columna y dirección)
   const [orden, setOrden] = useState({ campo: 'monto', dir: -1 });
 
-  // Filtro de la tabla del wizard por la columna Descripción.
+  // Filtros de la tabla del wizard (por columna y por estado de gestión).
   const [filtroDescripcion, setFiltroDescripcion] = useState('');
+  const [filtroMontoDesde, setFiltroMontoDesde] = useState('');
+  const [filtroMontoHasta, setFiltroMontoHasta] = useState('');
+  const [filtroTercero, setFiltroTercero] = useState('');
+  const [filtroCuenta, setFiltroCuenta] = useState('');
+  const [filtroCentroCosto, setFiltroCentroCosto] = useState('');
+  const [filtroGestion, setFiltroGestion] = useState('todos');
+
+  const limpiarFiltros = () => {
+    setFiltroDescripcion('');
+    setFiltroMontoDesde('');
+    setFiltroMontoHasta('');
+    setFiltroTercero('');
+    setFiltroCuenta('');
+    setFiltroCentroCosto('');
+    setFiltroGestion('todos');
+  };
 
   // Borrador local (guardado/restaurado automáticamente)
   const [borradorListo, setBorradorListo] = useState(false);
@@ -451,7 +467,6 @@ export default function ImportadorBancario() {
         })));
         setMapeo(b.mapeo || {});
         setNombresExtra(b.nombresExtra || []);
-        setAnalisis(b.analisis || []);
         setSeleccion(b.seleccion || []);
         if (b.orden) setOrden(b.orden);
         if (b.comprobante) borradorRestaurado.current = true;
@@ -465,11 +480,9 @@ export default function ImportadorBancario() {
   // ── Borrador: guardado automático ────────────────────────────────────────
   const estadoBorrador = useMemo(() => ({
     paso, cuentaBanco, comprobante, numInicial, headers, filas, mapeo, nombresExtra,
-    // Del análisis solo se necesita el estado y el % para el wizard.
-    analisis: analisis.map(a => ({ estado: a?.estado, mejor_precision: a?.mejor_precision })),
     seleccion, orden,
   }), [paso, cuentaBanco, comprobante, numInicial, headers, filas, mapeo,
-       nombresExtra, analisis, seleccion, orden]);
+       nombresExtra, seleccion, orden]);
 
   useEffect(() => {
     if (!borradorListo || borradorFinalizado.current) return;
@@ -545,7 +558,7 @@ export default function ImportadorBancario() {
   const aplicarArchivo = (headers, filas) => {
     const m = detectarMapeo(headers);
     borradorFinalizado.current = false;
-    setFiltroDescripcion('');
+    limpiarFiltros();
     setHeaders(headers);
     setFilas(filas);
     setMapeo(m);
@@ -609,7 +622,6 @@ export default function ImportadorBancario() {
       });
       const res = r.data.filas || [];
       borradorFinalizado.current = false;
-      setAnalisis(res);
       // Cada fila pertenece a un grupo (movimiento original). Al dividir un
       // monto, las partes comparten el mismo grupo.
       setFilas(normalizadas.map((f, i) => ({
@@ -619,7 +631,8 @@ export default function ImportadorBancario() {
         const a = res[i] || {};
         const auto = a.estado === 'auto' || a.estado === 'propuesta';
         return {
-          tercero: auto && a.terceros?.[0] ? a.terceros[0].cedula : '',
+          tercero: a.tercero_sugerido
+            || (auto && a.terceros?.[0] ? a.terceros[0].cedula : ''),
           cuenta: a.cuenta_sugerida || '',
           centroCosto: a.centro_costo_sugerido || sugerirCentroCosto(f.codepostal, centros),
           recordar: false,
@@ -697,7 +710,7 @@ export default function ImportadorBancario() {
       if (!s.recordar || !s.tercero || !s.cuenta) return;
       const valor = f.tipo === 'D' ? -f.monto : f.monto;
       const existente = reglas.find(rg =>
-        rg.tercero === s.tercero && rg.cuenta === s.cuenta &&
+        !rg.patron && rg.tercero === s.tercero && rg.cuenta === s.cuenta &&
         Number(rg.valor || 0) === Number(valor));
       if (existente) {
         // Si la regla ya existía pero aún no tiene centro de costo, se completa.
@@ -725,34 +738,63 @@ export default function ImportadorBancario() {
   // cuenta está marcado; solo esos quedan fuera del llenado automático.
   const valorConSigno = (f) => (f.tipo === 'D' ? -Number(f.monto) : Number(f.monto));
 
+  // Coincidencia por palabras clave: secuencia de tokens contigua (palabra o
+  // frase completa). 'la decima parte' no coincide con 'la decima y ... parte'
+  // y 'dime' no coincide con 'dimes'.
+  const coincidePatron = (textoNorm, palabraNorm) => {
+    const texto = String(textoNorm || '').split(' ').filter(Boolean);
+    const clave = String(palabraNorm || '').split(' ').filter(Boolean);
+    if (!clave.length || clave.length > texto.length) return false;
+    for (let i = 0; i <= texto.length - clave.length; i++) {
+      if (clave.every((w, k) => texto[i + k] === w)) return true;
+    }
+    return false;
+  };
+
   const coincideRegla = (f, s, regla) => {
     if (regla.valor != null && regla.valor !== ''
         && Number(regla.valor) !== valorConSigno(f)) return false;
-    // Igual que el backend: si la regla tiene tercero, manda el tercero.
-    if (regla.tercero) return String(s.tercero || '') === String(regla.tercero);
     const palabras = String(regla.patron || '')
       .split(/[,;]/).map(normalizarTexto).filter(Boolean);
-    if (!palabras.length) return false;
-    const texto = normalizarTexto(`${f.descripcion || ''} ${f.referencia || ''}`);
-    return palabras.some(p => texto.includes(p));
+    if (palabras.length) {
+      const texto = normalizarTexto(`${f.descripcion || ''} ${f.referencia || ''}`);
+      return palabras.some(p => coincidePatron(texto, p));
+    }
+    // Sin palabras clave: la regla aplica al tercero (criterio).
+    if (regla.tercero) return String(s.tercero || '') === String(regla.tercero);
+    return false;
   };
 
-  // Devuelve cuántos movimientos se llenaron.
+  // Aplica la regla a los campos no gestionados. Devuelve cuántos movimientos
+  // se modificaron. Las palabras clave mandan; el tercero de una regla por
+  // palabras clave se asigna solo si el campo no está gestionado.
   const aplicarRegla = (regla) => {
     if (!seleccion.length) return 0;
     let aplicados = 0;
+    const esPatron = String(regla.patron || '').trim() !== '';
     const nuevas = seleccion.map((s, i) => {
       const f = filas[i];
       if (!f || Array.isArray(f) || !f.tipo) return s;
-      if (s.cuentaOk) return s;                 // ya gestionado por el usuario
       if (!coincideRegla(f, s, regla)) return s;
-      aplicados += 1;
-      const nueva = { ...s, cuenta: regla.cuenta, cuentaOk: true };
+      const nueva = { ...s };
+      let cambio = false;
+      if (esPatron && regla.tercero && !s.terceroOk) {
+        nueva.tercero = regla.tercero;
+        nueva.terceroOk = true;
+        cambio = true;
+      }
+      if (regla.cuenta && !s.cuentaOk) {
+        nueva.cuenta = regla.cuenta;
+        nueva.cuentaOk = true;
+        cambio = true;
+      }
       if (regla.centro_costo && !s.centroCostoOk) {
         nueva.centroCosto = regla.centro_costo;
         nueva.centroCostoOk = true;
+        cambio = true;
       }
-      return nueva;
+      if (cambio) aplicados += 1;
+      return cambio ? nueva : s;
     });
     if (aplicados > 0) setSeleccion(nuevas);
     return aplicados;
@@ -766,30 +808,77 @@ export default function ImportadorBancario() {
     setReglaValor('');
   };
 
+  // Carga una regla existente en el formulario para completarla o corregirla.
+  const editarRegla = (rg) => {
+    setReglaEditando(rg.id);
+    setReglaTercero(rg.tercero || '');
+    setReglaPatron(rg.patron || '');
+    setReglaCuenta(rg.cuenta || '');
+    setReglaCentroCosto(rg.centro_costo || '');
+    setReglaValor(rg.valor != null ? String(rg.valor) : '');
+    const form = document.getElementById('form-regla');
+    form?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  const cancelarEdicionRegla = () => {
+    setReglaEditando(null);
+    limpiarFormRegla();
+  };
+
+  // Regla que se está editando: si es una regla por tercero (sin palabras
+  // clave, creada por "Recordar") se permite guardarla sin palabras clave.
+  const reglaOriginal = reglaEditando
+    ? reglas.find(r => r.id === reglaEditando)
+    : null;
+  const esEdicionPorTercero = !!reglaOriginal && !reglaOriginal.patron;
+
   const guardarRegla = async () => {
     const tercero = reglaTercero.trim();
     const patron = reglaPatron.trim();
     const cuenta = reglaCuenta.trim();
-    if (!cuenta) { toast.error('Seleccione la cuenta de la regla'); return; }
-    if (!tercero && !patron) { toast.error('Indique un tercero o palabras clave'); return; }
+    const centro = reglaCentroCosto.trim();
+    // La regla (palabras clave) es obligatoria; las salidas son opcionales
+    // pero debe asignar al menos una. Excepción: reglas por tercero.
+    if (!patron && !(esEdicionPorTercero && tercero)) {
+      toast.error('Indique la regla (palabras clave)');
+      return;
+    }
+    if (!tercero && !cuenta && !centro) {
+      toast.error('Indique al menos un campo a asignar: tercero, cuenta o centro de costo');
+      return;
+    }
     setGuardandoRegla(true);
     try {
-      const payload = { cuenta };
-      if (tercero) payload.tercero = tercero;
-      if (patron) payload.patron = patron;
-      if (reglaCentroCosto.trim()) payload.centro_costo = reglaCentroCosto.trim();
-      if (reglaValor !== '' && reglaValor != null) payload.valor = Number(reglaValor);
-      const r = await createRegla(payload);
-      setReglas(x => [...x, r.data]);
+      // Se envía el formulario completo para poder quitar campos al editar.
+      const payload = {
+        patron,
+        tercero: tercero || null,
+        cuenta: cuenta || null,
+        centro_costo: centro || null,
+        valor: (reglaValor !== '' && reglaValor != null) ? Number(reglaValor) : null,
+      };
+      const editando = !!reglaEditando;
+      const r = editando
+        ? await updateRegla(reglaEditando, payload)
+        : await createRegla(payload);
+      setReglas(x => editando
+        ? x.map(rg => (rg.id === reglaEditando ? r.data : rg))
+        : [...x, r.data]);
       const aplicados = aplicarRegla(r.data);
       limpiarFormRegla();
+      setReglaEditando(null);
       if (aplicados > 0) {
-        toast.success(`Regla guardada y aplicada a ${aplicados} movimiento(s)`);
+        toast.success(`${editando ? 'Regla actualizada' : 'Regla guardada'} y aplicada a ${aplicados} movimiento(s)`);
       } else {
-        toast.success('Regla guardada');
+        toast.success(editando ? 'Regla actualizada' : 'Regla guardada');
       }
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Error al guardar la regla');
+      const data = err.response?.data;
+      const detalle = data?.detail
+        || (Array.isArray(data) ? data[0] : null)
+        || (data && Object.values(data)[0])
+        || 'Error al guardar la regla';
+      toast.error(typeof detalle === 'string' ? detalle : 'Error al guardar la regla');
     } finally {
       setGuardandoRegla(false);
     }
@@ -909,8 +998,8 @@ export default function ImportadorBancario() {
 
   const limpiarTrabajo = () => {
     setPaso(1); setFilas([]); setHeaders([]); setMapeo({});
-    setAnalisis([]); setSeleccion([]); setNombresExtra([]);
-    setFiltroDescripcion('');
+    setSeleccion([]); setNombresExtra([]);
+    limpiarFiltros();
   };
 
   const reiniciar = () => {
@@ -933,18 +1022,55 @@ export default function ImportadorBancario() {
   const alternarOrden = (campo) =>
     setOrden(o => o.campo === campo ? { campo, dir: -o.dir } : { campo, dir: -1 });
 
-  // Índices de filas (filtrados por descripción y ordenados) sin romper la
-  // correspondencia con `seleccion` y `analisis`, que van por índice.
-  // Las partes de un movimiento dividido se mantienen juntas y en orden.
+  // Índices de filas filtradas y ordenadas, sin romper la correspondencia con
+  // `seleccion`, que va por índice. Las partes de un movimiento dividido se
+  // mantienen juntas y en orden.
   const indicesOrdenados = useMemo(() => {
-    const q = normalizarTexto(filtroDescripcion);
+    const qDesc = normalizarTexto(filtroDescripcion);
+    const qTercero = normalizarTexto(filtroTercero);
+    const qCuenta = normalizarTexto(filtroCuenta);
+    const qCentro = normalizarTexto(filtroCentroCosto);
+    const desde = filtroMontoDesde !== '' ? Number(filtroMontoDesde) : null;
+    const hasta = filtroMontoHasta !== '' ? Number(filtroMontoHasta) : null;
+    const hayRango = Number.isFinite(desde) || Number.isFinite(hasta);
     const arr = filas
       .map((_, i) => i)
       .filter(i => {
-        if (!q) return true;
         const f = filas[i];
         if (!f || Array.isArray(f)) return false;
-        return normalizarTexto(f.descripcion).includes(q);
+        const s = seleccion[i] || {};
+
+        // Estado de gestión: los 3 checkboxes marcados.
+        if (f.tipo) {
+          const gestionado = !!(s.terceroOk && s.cuentaOk && s.centroCostoOk);
+          if (filtroGestion === 'gestionados' && !gestionado) return false;
+          if (filtroGestion === 'no_gestionados' && gestionado) return false;
+        } else if (filtroGestion === 'gestionados') {
+          return false;
+        }
+
+        if (qDesc && !normalizarTexto(f.descripcion).includes(qDesc)) return false;
+
+        if (qTercero) {
+          const nombre = terceros.find(t => t.cedula === s.tercero)?.nombre_completo || '';
+          if (!normalizarTexto(`${s.tercero || ''} ${nombre}`).includes(qTercero)) return false;
+        }
+        if (qCuenta) {
+          const desc = cuentas.find(c => c.codigo === s.cuenta)?.descripcion || '';
+          if (!normalizarTexto(`${s.cuenta || ''} ${desc}`).includes(qCuenta)) return false;
+        }
+        if (qCentro) {
+          const desc = centros.find(c => c.codigo === s.centroCosto)?.descripcion || '';
+          if (!normalizarTexto(`${s.centroCosto || ''} ${desc}`).includes(qCentro)) return false;
+        }
+
+        if (hayRango) {
+          if (!f.tipo) return false;
+          const monto = Number(f.monto) || 0;
+          if (desde != null && monto < desde) return false;
+          if (hasta != null && monto > hasta) return false;
+        }
+        return true;
       });
     const grupoDe = (i) => filas[i]?.grupo || `g${i}`;
     const grupos = new Map();
@@ -978,7 +1104,15 @@ export default function ImportadorBancario() {
       return cmp * dir;
     });
     return lista.flat();
-  }, [filas, seleccion, orden, terceros, filtroDescripcion]);
+  }, [filas, seleccion, orden, terceros, cuentas, centros,
+      filtroDescripcion, filtroTercero, filtroCuenta, filtroCentroCosto,
+      filtroMontoDesde, filtroMontoHasta, filtroGestion]);
+
+  const hayFiltros = !!(
+    filtroDescripcion.trim() || filtroTercero.trim() || filtroCuenta.trim()
+    || filtroCentroCosto.trim() || filtroMontoDesde !== '' || filtroMontoHasta !== ''
+    || filtroGestion !== 'todos'
+  );
 
   const flechaOrden = (campo) =>
     orden.campo === campo ? (orden.dir === -1 ? ' ↓' : ' ↑') : '';
@@ -1058,7 +1192,6 @@ export default function ImportadorBancario() {
       const original = { ...f, monto: valor, grupo, grupoTotal: total, dividido: true };
       const hermana = { ...f, monto: resto, grupo, grupoTotal: total, dividido: true };
       const selHermana = { ...(seleccion[i] || {}) };
-      const anaHermana = { ...(analisis[i] || {}) };
       setFilas(prev => {
         const copia = [...prev];
         copia[i] = original;
@@ -1068,11 +1201,6 @@ export default function ImportadorBancario() {
       setSeleccion(prev => {
         const copia = [...prev];
         copia.splice(i + 1, 0, selHermana);
-        return copia;
-      });
-      setAnalisis(prev => {
-        const copia = [...prev];
-        copia.splice(i + 1, 0, anaHermana);
         return copia;
       });
       toast.success(`Movimiento dividido: ${formatMoney(valor)} + ${formatMoney(resto)}`);
@@ -1117,23 +1245,21 @@ export default function ImportadorBancario() {
             )}
           </span>
           {paso === 2 && filas.length > 0 && (
-            <div className="input-group input-group-sm" style={{ maxWidth: 340 }}>
-              <span className="input-group-text bg-white"><i className="bi bi-search"></i></span>
-              <input type="search" className="form-control" placeholder="Filtrar por descripción..."
-                value={filtroDescripcion}
-                onChange={e => setFiltroDescripcion(e.target.value)} />
-              {filtroDescripcion && (
-                <button className="btn btn-outline-secondary" type="button"
-                  title="Limpiar filtro" onClick={() => setFiltroDescripcion('')}>
-                  <i className="bi bi-x-lg"></i>
-                </button>
+            <div className="d-flex align-items-center gap-2">
+              <select className="form-select form-select-sm" style={{ width: 'auto' }}
+                value={filtroGestion} aria-label="Filtrar por estado de gestión"
+                title="Filtrar por estado de gestión"
+                onChange={e => setFiltroGestion(e.target.value)}>
+                <option value="todos">Todos</option>
+                <option value="gestionados">Gestionados</option>
+                <option value="no_gestionados">No gestionados</option>
+              </select>
+              {hayFiltros && (
+                <span className="text-muted small text-nowrap">
+                  {indicesOrdenados.length} de {filas.length}
+                </span>
               )}
             </div>
-          )}
-          {paso === 2 && filtroDescripcion && (
-            <span className="text-muted small text-nowrap">
-              {indicesOrdenados.length} de {filas.length}
-            </span>
           )}
         </div>
         <div className="d-flex align-items-center gap-2">
@@ -1259,32 +1385,78 @@ export default function ImportadorBancario() {
                 <thead className="table-dark sticky-top">
                   <tr>
                     <th>Fecha</th>
-                    <th>Descripción</th>
+                    <th style={{ minWidth: 240 }}>
+                      <div className="mb-1">
+                        <input type="search" className="form-control form-control-sm"
+                          placeholder="Filtrar descripción..."
+                          aria-label="Filtrar por descripción"
+                          value={filtroDescripcion}
+                          onChange={e => setFiltroDescripcion(e.target.value)} />
+                      </div>
+                      <span>Descripción</span>
+                    </th>
                     <th className="text-end" style={{ cursor: 'pointer' }} title="Ordenar por número de transacción"
-                      onClick={() => alternarOrden('nrotrans')}>Nº Trans{flechaOrden('nrotrans')}</th>
-                    <th className="text-end" style={{ cursor: 'pointer' }} title="Ordenar por monto"
-                      onClick={() => alternarOrden('monto')}>Monto{flechaOrden('monto')}</th>
-                    <th style={{ cursor: 'pointer' }} title="Ordenar por tercero"
+                      onClick={() => alternarOrden('nrotrans')}>Nº{flechaOrden('nrotrans')}</th>
+                    <th className="text-end" style={{ cursor: 'pointer', minWidth: 190 }} title="Ordenar por monto"
+                      onClick={() => alternarOrden('monto')}>
+                      <div className="d-flex gap-1 mb-1" onClick={e => e.stopPropagation()}>
+                        <input type="number" className="form-control form-control-sm" style={{ minWidth: 0 }}
+                          placeholder="Desde" aria-label="Monto desde"
+                          value={filtroMontoDesde}
+                          onChange={e => setFiltroMontoDesde(e.target.value)} />
+                        <input type="number" className="form-control form-control-sm" style={{ minWidth: 0 }}
+                          placeholder="Hasta" aria-label="Monto hasta"
+                          value={filtroMontoHasta}
+                          onChange={e => setFiltroMontoHasta(e.target.value)} />
+                      </div>
+                      <span>Monto{flechaOrden('monto')}</span>
+                    </th>
+                    <th style={{ cursor: 'pointer', minWidth: 230 }} title="Ordenar por tercero"
                       onClick={() => alternarOrden('tercero')}>
+                      <div className="mb-1" onClick={e => e.stopPropagation()}>
+                        <input type="search" className="form-control form-control-sm"
+                          placeholder="Filtrar tercero..."
+                          aria-label="Filtrar por tercero"
+                          value={filtroTercero}
+                          onChange={e => setFiltroTercero(e.target.value)} />
+                      </div>
                       <div className="d-flex align-items-center gap-1">
-                        <CheckTodos total={resumenVisibles.tercero.total}
-                          marcados={resumenVisibles.tercero.marcados}
-                          onChange={v => marcarVisibles('tercero', v)}
-                          titulo="Marcar todos los terceros visibles" />
+                        <span onClick={e => e.stopPropagation()}>
+                          <CheckTodos total={resumenVisibles.tercero.total}
+                            marcados={resumenVisibles.tercero.marcados}
+                            onChange={v => marcarVisibles('tercero', v)}
+                            titulo="Marcar todos los terceros visibles" />
+                        </span>
                         <span>Tercero{flechaOrden('tercero')}</span>
                       </div>
                     </th>
-                    <th style={{ cursor: 'pointer' }} title="Ordenar por cuenta"
+                    <th style={{ cursor: 'pointer', minWidth: 200 }} title="Ordenar por cuenta"
                       onClick={() => alternarOrden('cuenta')}>
+                      <div className="mb-1" onClick={e => e.stopPropagation()}>
+                        <input type="search" className="form-control form-control-sm"
+                          placeholder="Filtrar cuenta..."
+                          aria-label="Filtrar por cuenta"
+                          value={filtroCuenta}
+                          onChange={e => setFiltroCuenta(e.target.value)} />
+                      </div>
                       <div className="d-flex align-items-center gap-1">
-                        <CheckTodos total={resumenVisibles.cuenta.total}
-                          marcados={resumenVisibles.cuenta.marcados}
-                          onChange={v => marcarVisibles('cuenta', v)}
-                          titulo="Marcar todas las cuentas visibles" />
+                        <span onClick={e => e.stopPropagation()}>
+                          <CheckTodos total={resumenVisibles.cuenta.total}
+                            marcados={resumenVisibles.cuenta.marcados}
+                            onChange={v => marcarVisibles('cuenta', v)}
+                            titulo="Marcar todas las cuentas visibles" />
+                        </span>
                         <span>Cuenta{flechaOrden('cuenta')}</span>
                       </div>
                     </th>
-                    <th>
+                    <th style={{ minWidth: 170 }}>
+                      <div className="mb-1">
+                        <input type="search" className="form-control form-control-sm"
+                          placeholder="Filtrar c. costo..."
+                          aria-label="Filtrar por centro de costo"
+                          value={filtroCentroCosto}
+                          onChange={e => setFiltroCentroCosto(e.target.value)} />
+                      </div>
                       <div className="d-flex align-items-center gap-1">
                         <CheckTodos total={resumenVisibles.centroCosto.total}
                           marcados={resumenVisibles.centroCosto.marcados}
@@ -1293,16 +1465,13 @@ export default function ImportadorBancario() {
                         <span>C. Costo</span>
                       </div>
                     </th>
-                    <th className="text-center">%</th>
                     <th className="text-center">Recordar</th>
                   </tr>
                 </thead>
                 <tbody>
                   {indicesOrdenados.map(i => {
                     const f = filas[i];
-                    const a = analisis[i] || {};
                     const s = seleccion[i] || {};
-                    const color = a.estado === 'auto' ? 'success' : a.estado === 'propuesta' ? 'warning' : 'danger';
                     const infoExtra = Object.entries(f.extra)
                       .map(([k, v]) => `${k}: ${v}`)
                       .filter(Boolean).join('\n');
@@ -1395,9 +1564,6 @@ export default function ImportadorBancario() {
                               <i className="bi bi-geo-alt me-1"></i>{f.codepostal}
                             </div>
                           )}
-                        </td>
-                        <td className="text-center">
-                          <span className={`badge bg-${color}`}>{a.mejor_precision || 0}%</span>
                         </td>
                         <td className="text-center">
                           <input type="checkbox" className="form-check-input"
@@ -1506,58 +1672,96 @@ export default function ImportadorBancario() {
             <div className="p-3">
               <div className="alert alert-light border py-2 px-3 small mb-3">
                 <i className="bi bi-info-circle me-1 text-primary"></i>
-                La regla se aplicará automáticamente a los movimientos cuya <strong>cuenta</strong> aún
-                no esté marcada como gestionada, incluido su <strong>centro de costo</strong> si lo tiene.
-                {paso >= 2 && <> Quedan <strong>{pendientesCuenta}</strong> por gestionar.</>}
+                Las <strong>palabras clave</strong> tienen preferencia: si alguna coincide, asignan
+                el <strong>tercero</strong>, la <strong>cuenta</strong> y/o el <strong>centro de costo</strong>
+                que defina la regla. Las reglas por tercero solo completan lo que falte, siempre
+                sobre campos aún no marcados como gestionados.
+                {paso >= 2 && <> Quedan <strong>{pendientesCuenta}</strong> cuentas por gestionar.</>}
               </div>
 
-              <div className="fw-semibold small mb-2">Nueva regla</div>
-              <div className="row g-2 align-items-end">
+              <div className="d-flex align-items-center gap-2 mb-2">
+                <span className="fw-semibold small">
+                  {reglaEditando ? 'Editar regla' : 'Nueva regla'}
+                </span>
+                {reglaEditando && (
+                  <>
+                    <span className="badge bg-warning text-dark">editando</span>
+                    <button className="btn btn-link btn-sm p-0 text-decoration-none"
+                      onClick={cancelarEdicionRegla}>
+                      Cancelar edición
+                    </button>
+                  </>
+                )}
+              </div>
+              <div id="form-regla" className="row g-2 align-items-end">
+                <div className="col-md-6">
+                  <label className="form-label small mb-1">
+                    Regla — palabras clave{' '}
+                    {esEdicionPorTercero && !reglaPatron.trim()
+                      ? <span className="text-muted">(regla por tercero)</span>
+                      : <span className="text-danger">(obligatorio)</span>}
+                  </label>
+                  <input className="form-control form-control-sm" value={reglaPatron}
+                    placeholder="diezmo, diezmos, la decima parte"
+                    onChange={e => setReglaPatron(e.target.value)} />
+                </div>
                 <div className="col-md-3">
-                  <label className="form-label small mb-1">Tercero (opcional)</label>
+                  <label className="form-label small mb-1">
+                    {reglaPatron.trim() ? 'Tercero a asignar' : 'Tercero'}
+                    <span className="text-muted"> (opcional)</span>
+                  </label>
                   <Autocompletar campo="regla-tercero" value={reglaTercero}
                     onChange={setReglaTercero} options={opcionesTerceros}
                     placeholder="Cédula" />
                 </div>
                 <div className="col-md-3">
-                  <label className="form-label small mb-1">Palabras clave (opcional)</label>
-                  <input className="form-control form-control-sm" value={reglaPatron}
-                    placeholder="diezmo, diezmos, tiende, dime"
-                    onChange={e => setReglaPatron(e.target.value)} />
-                </div>
-                <div className="col-md-3">
-                  <label className="form-label small mb-1">Cuenta</label>
+                  <label className="form-label small mb-1">
+                    Cuenta <span className="text-muted">(opcional)</span>
+                  </label>
                   <Autocompletar campo="regla-cuenta" value={reglaCuenta}
                     onChange={setReglaCuenta} options={opcionesCuentas}
                     placeholder="Código o descripción" />
                 </div>
-                <div className="col-md-3">
-                  <label className="form-label small mb-1">Centro de costo (opcional)</label>
+              </div>
+              <div className="row g-2 align-items-end mt-1">
+                <div className="col-md-4">
+                  <label className="form-label small mb-1">
+                    Centro de costo <span className="text-muted">(opcional)</span>
+                  </label>
                   <Autocompletar campo="regla-centroCosto" value={reglaCentroCosto}
                     onChange={setReglaCentroCosto} options={opcionesCentros}
                     placeholder="Código o descripción" />
                 </div>
-              </div>
-              <div className="row g-2 align-items-end mt-1">
                 <div className="col-md-4">
                   <label className="form-label small mb-1">Valor exacto (opcional)</label>
                   <input type="number" step="0.01" className="form-control form-control-sm"
                     value={reglaValor} placeholder="Vacío = cualquier monto"
                     onChange={e => setReglaValor(e.target.value)} />
                 </div>
-                <div className="col-md-8 d-flex justify-content-end">
+                <div className="col-md-4 d-flex justify-content-end gap-2">
+                  {reglaEditando && (
+                    <button className="btn btn-outline-secondary btn-sm px-3"
+                      onClick={cancelarEdicionRegla}>
+                      Cancelar
+                    </button>
+                  )}
                   <button className="btn btn-primary btn-sm px-3" onClick={guardarRegla}
-                    disabled={guardandoRegla || !reglaCuenta.trim()
-                      || (!reglaTercero.trim() && !reglaPatron.trim())}>
+                    disabled={guardandoRegla
+                      || (!reglaPatron.trim() && !(esEdicionPorTercero && reglaTercero.trim()))
+                      || !(reglaTercero.trim() || reglaCuenta.trim() || reglaCentroCosto.trim())}>
                     {guardandoRegla
                       ? <><span className="spinner-border spinner-border-sm me-1"></span>Guardando...</>
-                      : <><i className="bi bi-plus-lg me-1"></i>Guardar regla</>}
+                      : reglaEditando
+                        ? <><i className="bi bi-save me-1"></i>Actualizar regla</>
+                        : <><i className="bi bi-plus-lg me-1"></i>Guardar regla</>}
                   </button>
                 </div>
               </div>
               <div className="text-muted small mt-1">
-                Si indica palabras clave, basta con que una aparezca en la descripción o referencia.
-                Con tercero, la regla se aplica a los movimientos de ese tercero.
+                La <strong>regla</strong> son las palabras clave separadas por coma; cada una puede
+                ser una palabra o una frase. La coincidencia es por palabra/frase completa y contigua.
+                Tercero, cuenta y centro de costo son opcionales; si no indica palabras clave, la regla
+                se aplica a los movimientos del tercero indicado.
               </div>
 
               {reglas.length > 0 && (
@@ -1574,19 +1778,32 @@ export default function ImportadorBancario() {
                       </thead>
                       <tbody>
                         {reglas.map(rg => (
-                          <tr key={rg.id}>
+                          <tr key={rg.id} className={rg.id === reglaEditando ? 'table-warning' : ''}>
                             <td className="small">{rg.tercero ? `${rg.tercero} — ${rg.tercero_nombre}` : ''}</td>
                             <td className="small"><code>{rg.patron}</code></td>
-                            <td className="small"><code>{rg.cuenta}</code> {rg.cuenta_descripcion}</td>
+                            <td className="small">
+                              {rg.cuenta
+                                ? <><code>{rg.cuenta}</code> {rg.cuenta_descripcion}</>
+                                : ''}
+                            </td>
                             <td className="small">
                               {rg.centro_costo
                                 ? <><code>{rg.centro_costo}</code> {rg.centro_costo_descripcion}</>
                                 : ''}
                             </td>
                             <td className="small text-end">{rg.valor != null ? formatMoney(rg.valor) : ''}</td>
-                            <td className="text-end">
-                              <button className="btn btn-sm btn-outline-danger" onClick={() =>
-                                deleteRegla(rg.id).then(() => setReglas(x => x.filter(r => r.id !== rg.id))).catch(() => {})}>
+                            <td className="text-end text-nowrap">
+                              <button className="btn btn-sm btn-outline-primary me-1"
+                                title="Editar regla" onClick={() => editarRegla(rg)}>
+                                <i className="bi bi-pencil"></i>
+                              </button>
+                              <button className="btn btn-sm btn-outline-danger"
+                                title="Eliminar regla"
+                                onClick={() =>
+                                  deleteRegla(rg.id).then(() => {
+                                    setReglas(x => x.filter(r => r.id !== rg.id));
+                                    if (reglaEditando === rg.id) cancelarEdicionRegla();
+                                  }).catch(() => {})}>
                                 <i className="bi bi-trash"></i>
                               </button>
                             </td>

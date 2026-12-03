@@ -165,29 +165,52 @@ def buscar_terceros(texto, indice, mapa_cuentas=None, cuenta_contraparte='',
 def _palabras_clave(patron):
     """Divide el campo 'Concepto' en palabras clave normalizadas.
 
-    Se separa por coma o punto y coma; así 'Diezmo, diezmos, tiende, dime'
-    produce ['diezmo', 'diezmos', 'tiende', 'dime'].
+    Se separa por coma o punto y semicolon; así 'Diezmo, diezmos, tiende, dime'
+    produce ['diezmo', 'diezmos', 'tiende', 'dime']. Cada elemento puede ser
+    una palabra o una frase.
     """
     return [p for p in (normalizar(x) for x in re.split(r'[,;]', patron or '')) if p]
 
 
+def _contiene_palabra(texto_tokens, palabra_tokens):
+    """True si `palabra_tokens` aparece como secuencia contigua en el texto.
+
+    Así 'la decima parte' no coincide con 'la decima y despues parte' y 'dime'
+    no coincide con 'dimes'.
+    """
+    n, m = len(texto_tokens), len(palabra_tokens)
+    if not m or m > n:
+        return False
+    for i in range(n - m + 1):
+        if texto_tokens[i:i + m] == palabra_tokens:
+            return True
+    return False
+
+
 def construir_indice_reglas(reglas):
-    """Separa las reglas por tercero y por patrón (normalizado)."""
+    """Separa las reglas por palabras clave y por tercero (normalizado).
+
+    Una regla con `patron` es una regla por palabras clave: el patron es el
+    criterio y `tercero` (si existe) es una salida a asignar. Una regla sin
+    `patron` pero con `tercero` es una regla por tercero (la de "Recordar"):
+    el tercero es el criterio.
+    """
     por_tercero = {}
     por_patron = []
     for r in reglas:
-        tercero = str(r.get('tercero') or '')
-        if tercero:
-            por_tercero.setdefault(tercero, []).append(r)
         palabras = _palabras_clave(r.get('patron'))
+        tercero = str(r.get('tercero') or '')
         if palabras:
             por_patron.append({
-                'palabras': palabras,
+                'palabras': [p.split() for p in palabras],
+                'tercero': tercero or None,
                 'cuenta': r.get('cuenta'),
                 'centro_costo': r.get('centro_costo'),
                 'prioridad': r.get('prioridad', 0),
                 'valor': r.get('valor'),
             })
+        elif tercero:
+            por_tercero.setdefault(tercero, []).append(r)
     por_patron.sort(key=lambda r: -r['prioridad'])
     return por_tercero, por_patron
 
@@ -206,49 +229,70 @@ def _coincide_valor(regla, monto):
     return None
 
 
-def sugerir_cuenta(descripcion, referencia, tercero_cedula, monto,
-                   por_tercero, por_patron):
-    """Devuelve (cuenta, centro_costo, origen) o (None, None, None).
+def _elegir_regla(reglas, monto):
+    """Elige la regla de valor exacto o, si no hay, la general.
 
-    El centro de costo solo viene si la regla elegida (o la otra regla que
-    coincide) lo tiene definido.
+    Devuelve (elegida, alternativa) donde `alternativa` es la otra regla que
+    coincide (para completar el centro de costo si hiciera falta).
     """
-    texto = normalizar(f"{descripcion} {referencia}")
-
-    def _cc(elegida, alternativa):
-        if not elegida:
-            return None
-        return elegida.get('centro_costo') or (
-            alternativa.get('centro_costo') if alternativa else None)
-
-    # 1. Reglas del tercero emparejado: prefiere la de valor exacto, luego la
-    #    general (sin valor).
-    if tercero_cedula and tercero_cedula in por_tercero:
-        exacta = general = None
-        for regla in por_tercero[tercero_cedula]:
-            r = _coincide_valor(regla, monto)
-            if r == 'exacta' and exacta is None:
-                exacta = regla
-            elif r == 'general' and general is None:
-                general = regla
-        elegida = exacta or general
-        if elegida:
-            otra = general if elegida is exacta else exacta
-            return elegida.get('cuenta'), _cc(elegida, otra), 'tercero'
-
-    # 2. Regla por concepto: cualquiera de las palabras clave contenida en el
-    #    texto (subcadena) es un indicio alto de la cuenta.
     exacta = general = None
-    for regla in por_patron:
-        if not any(p in texto for p in regla['palabras']):
-            continue
+    for regla in reglas:
         r = _coincide_valor(regla, monto)
         if r == 'exacta' and exacta is None:
             exacta = regla
         elif r == 'general' and general is None:
             general = regla
     elegida = exacta or general
-    if elegida:
-        otra = general if elegida is exacta else exacta
-        return elegida['cuenta'], _cc(elegida, otra), 'concepto'
-    return None, None, None
+    alternativa = None
+    if elegida is not None:
+        alternativa = general if elegida is exacta else exacta
+    return elegida, alternativa
+
+
+def sugerir_cuenta(descripcion, referencia, tercero_cedula, monto,
+                   por_tercero, por_patron):
+    """Devuelve (cuenta, centro_costo, tercero_sugerido, origen).
+
+    Precedencia:
+      1. Reglas por palabras clave: mandan sus salidas (tercero, cuenta y/o
+         centro de costo).
+      2. Reglas por tercero: solo rellenan los campos que las palabras clave
+         no hayan definido.
+
+    `tercero_sugerido` solo se devuelve cuando una regla por palabras clave
+    asigna el tercero; sobrescribe el tercero detectado automáticamente.
+    """
+    texto_tokens = tokens(f"{descripcion} {referencia}")
+
+    cuenta = centro_costo = tercero_sugerido = None
+    origen = None
+
+    # 1. Palabras clave (tienen preferencia).
+    coincidentes = [
+        regla for regla in por_patron
+        if any(_contiene_palabra(texto_tokens, p) for p in regla['palabras'])
+    ]
+    if coincidentes:
+        elegida, alternativa = _elegir_regla(coincidentes, monto)
+        if elegida:
+            cuenta = elegida.get('cuenta')
+            centro_costo = elegida.get('centro_costo') or (
+                alternativa.get('centro_costo') if alternativa else None)
+            tercero_sugerido = elegida.get('tercero')
+            origen = 'concepto'
+
+    # 2. Reglas por tercero: completan lo que falte. Se busca por el tercero
+    #    asignado por las palabras clave o, si no, por el detectado.
+    cedula = tercero_sugerido or tercero_cedula or ''
+    if cuenta is None or centro_costo is None:
+        if cedula and cedula in por_tercero:
+            elegida, alternativa = _elegir_regla(por_tercero[cedula], monto)
+            if elegida:
+                if cuenta is None:
+                    cuenta = elegida.get('cuenta')
+                    origen = origen or 'tercero'
+                if centro_costo is None:
+                    centro_costo = elegida.get('centro_costo') or (
+                        alternativa.get('centro_costo') if alternativa else None)
+
+    return cuenta, centro_costo, tercero_sugerido, origen
