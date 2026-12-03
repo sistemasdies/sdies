@@ -150,7 +150,7 @@ const sugerirCentroCosto = (codepostal, centros) => {
 // abierta la lista: con la lista abierta las flechas/Enter navegan la lista;
 // cerrada, delegan al padre (navegación entre celdas/renglones).
 const Autocompletar = ({
-  value, onChange, options = [], campo, placeholder, onNavegarFila, onAvanzar, onRellenarAbajo,
+  value, onChange, options = [], campo, placeholder, onNavegarFila, onAvanzar, onRellenarAbajo, onSalir,
 }) => {
   const [abierto, setAbierto] = useState(false);
   const [resaltado, setResaltado] = useState(0);
@@ -206,7 +206,7 @@ const Autocompletar = ({
         autoComplete="off"
         onChange={(e) => { onChange(e.target.value); setAbierto(true); setResaltado(0); }}
         onFocus={() => { setAbierto(true); setResaltado(0); }}
-        onBlur={() => setTimeout(cerrar, 120)}
+        onBlur={() => { if (onSalir) onSalir(); setTimeout(cerrar, 120); }}
         onKeyDown={onKeyDown} />
       {abierto && filtradas.length > 0 && (
         <ul className="dropdown-menu show"
@@ -221,9 +221,10 @@ const Autocompletar = ({
             <li key={o.value} style={{ listStyle: 'none' }}>
               <button type="button"
                 className="dropdown-item text-start"
+                title={`${o.value} — ${o.label}`}
                 style={{
-                  fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden',
-                  textOverflow: 'ellipsis', color: '#212529',
+                  fontSize: '0.8rem', whiteSpace: 'normal', overflowWrap: 'anywhere',
+                  lineHeight: 1.25, color: '#212529',
                   backgroundColor: idx === resaltado ? '#e9ecef' : '#fff',
                 }}
                 onMouseDown={(e) => { e.preventDefault(); elegir(o); }}
@@ -269,7 +270,7 @@ const CheckTodos = ({ total, marcados, onChange, titulo }) => {
 };
 
 // Monto editable: al salir del campo se confirma el nuevo valor. El padre
-// decide si divide el movimiento o ajusta la línea hermana.
+// divide la línea en dos (valor nuevo + resto), conservando el total del grupo.
 const MontoEditable = ({ valor, tipo, onCommit, disabled }) => {
   const [editando, setEditando] = useState(false);
   const [texto, setTexto] = useState('');
@@ -296,7 +297,7 @@ const MontoEditable = ({ valor, tipo, onCommit, disabled }) => {
         style={{ width: 125 }}
         value={editando ? texto : formatMoney(valor)}
         disabled={disabled}
-        title="Editar monto: al salir se divide el movimiento y la otra línea conserva el total"
+        title="Editar monto: al salir se divide esta línea en dos y se conserva el total del movimiento"
         onFocus={(e) => {
           setEditando(true);
           setTexto(String(valor));
@@ -647,15 +648,18 @@ export default function ImportadorBancario() {
     } finally { setCargando(false); }
   };
 
+  // Actualiza el valor de un campo. Los checkboxes "gestionado" NO se marcan
+  // aquí: se actualizan al salir del textbox (ver marcarGestionado), para no
+  // ocultar la fila por los filtros mientras el usuario aún está escribiendo.
   const setSel = (i, campo, valor) =>
+    setSeleccion(s => s.map((x, j) => (j === i ? { ...x, [campo]: valor } : x)));
+
+  // Marca/desmarca el checkbox "gestionado" de un campo al perder el foco.
+  const marcarGestionado = (i, campo) =>
     setSeleccion(s => s.map((x, j) => {
       if (j !== i) return x;
-      const nuevo = { ...x, [campo]: valor };
-      // Al escribir en tercero/cuenta/centro de costo, se marca gestionado.
-      if (campo === 'tercero')      nuevo.terceroOk      = String(valor).trim() !== '';
-      if (campo === 'cuenta')       nuevo.cuentaOk       = String(valor).trim() !== '';
-      if (campo === 'centroCosto')  nuevo.centroCostoOk  = String(valor).trim() !== '';
-      return nuevo;
+      const ok = campo === 'centroCosto' ? 'centroCostoOk' : `${campo}Ok`;
+      return { ...x, [ok]: String(x[campo] ?? '').trim() !== '' };
     }));
 
   // Orden de foco con Enter: tercero → cuenta → centro de costo → recordar.
@@ -1167,59 +1171,40 @@ export default function ImportadorBancario() {
     toast.success(`Copiado a ${destino.length} fila${destino.length !== 1 ? 's' : ''}`);
   };
 
-  // Divide un movimiento en dos líneas (o ajusta la hermana si ya está
-  // dividido) conservando siempre el total original del movimiento.
+  // Divide la línea editada en dos: el valor nuevo y el resto de esa misma
+  // línea. Las demás líneas del grupo no se tocan, así que cada edición añade
+  // un renglón y la suma de todos siempre equivale al total original.
   const cambiarMonto = (i, nuevo) => {
     const f = filas[i];
     if (!f || !f.tipo) return;
     const grupo = f.grupo || `g${i}`;
-    const idxPartes = filas.reduce((acc, x, j) => {
-      if (x && (x.grupo || `g${j}`) === grupo) acc.push(j);
-      return acc;
-    }, []);
-    const total = Math.round(idxPartes.reduce((n, j) => n + (Number(filas[j].monto) || 0), 0) * 100) / 100;
+    const montoActual = Math.round((Number(f.monto) || 0) * 100) / 100;
+    const total = f.grupoTotal != null ? Number(f.grupoTotal) : montoActual;
     const valor = Math.round(nuevo * 100) / 100;
 
-    if (Math.abs(valor - Number(f.monto)) < 0.005) return;   // sin cambio
+    if (Math.abs(valor - montoActual) < 0.005) return;   // sin cambio
 
-    if (idxPartes.length <= 1) {
-      // Primera división: se crea la línea hermana con el resto.
-      if (valor <= 0 || valor >= total) {
-        toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(total)}`);
-        return;
-      }
-      const resto = Math.round((total - valor) * 100) / 100;
-      const original = { ...f, monto: valor, grupo, grupoTotal: total, dividido: true };
-      const hermana = { ...f, monto: resto, grupo, grupoTotal: total, dividido: true };
-      const selHermana = { ...(seleccion[i] || {}) };
-      setFilas(prev => {
-        const copia = [...prev];
-        copia[i] = original;
-        copia.splice(i + 1, 0, hermana);
-        return copia;
-      });
-      setSeleccion(prev => {
-        const copia = [...prev];
-        copia.splice(i + 1, 0, selHermana);
-        return copia;
-      });
-      toast.success(`Movimiento dividido: ${formatMoney(valor)} + ${formatMoney(resto)}`);
+    if (valor <= 0 || valor >= montoActual) {
+      toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(montoActual)}`);
       return;
     }
 
-    // Ya está dividido: se mantiene el total y se ajusta la línea hermana.
-    const hermana = idxPartes.find(j => j !== i);
-    if (hermana == null) return;
-    if (valor <= 0 || valor >= total) {
-      toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(total)}`);
-      return;
-    }
-    const resto = Math.round((total - valor) * 100) / 100;
-    setFilas(prev => prev.map((x, j) => {
-      if (j === i) return { ...x, monto: valor, grupo, grupoTotal: total, dividido: true };
-      if (j === hermana) return { ...x, monto: resto, grupo, grupoTotal: total, dividido: true };
-      return x;
-    }));
+    const resto = Math.round((montoActual - valor) * 100) / 100;
+    const original = { ...f, monto: valor, grupo, grupoTotal: total, dividido: true };
+    const nueva = { ...f, monto: resto, grupo, grupoTotal: total, dividido: true };
+    const selNueva = { ...(seleccion[i] || {}) };
+    setFilas(prev => {
+      const copia = [...prev];
+      copia[i] = original;
+      copia.splice(i + 1, 0, nueva);
+      return copia;
+    });
+    setSeleccion(prev => {
+      const copia = [...prev];
+      copia.splice(i + 1, 0, selNueva);
+      return copia;
+    });
+    toast.success(`Línea dividida: ${formatMoney(valor)} + ${formatMoney(resto)} — total ${formatMoney(total)}`);
   };
 
   // Cantidad de movimientos originales (los divididos cuentan como uno).
@@ -1511,7 +1496,8 @@ export default function ImportadorBancario() {
                               placeholder="Cédula"
                               onNavegarFila={navegarFila}
                               onAvanzar={avanzarCampo}
-                              onRellenarAbajo={rellenarAbajo} />
+                              onRellenarAbajo={rellenarAbajo}
+                              onSalir={() => marcarGestionado(i, 'tercero')} />
                           </div>
                           <div className="small text-muted">{terceroNombre(s.tercero)}</div>
                         </td>
@@ -1529,7 +1515,8 @@ export default function ImportadorBancario() {
                               placeholder="Cuenta"
                               onNavegarFila={navegarFila}
                               onAvanzar={avanzarCampo}
-                              onRellenarAbajo={rellenarAbajo} />
+                              onRellenarAbajo={rellenarAbajo}
+                              onSalir={() => marcarGestionado(i, 'cuenta')} />
                           </div>
                           <div className="small text-muted">
                             {f.tipo === 'D'
@@ -1554,7 +1541,8 @@ export default function ImportadorBancario() {
                               placeholder="C. Costo"
                               onNavegarFila={navegarFila}
                               onAvanzar={avanzarCampo}
-                              onRellenarAbajo={rellenarAbajo} />
+                              onRellenarAbajo={rellenarAbajo}
+                              onSalir={() => marcarGestionado(i, 'centroCosto')} />
                           </div>
                           <div className="small text-muted">
                             {centros.find(c => c.codigo === s.centroCosto)?.descripcion || ''}
