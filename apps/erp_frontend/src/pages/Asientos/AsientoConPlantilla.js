@@ -1025,10 +1025,10 @@ export default function AsientoConPlantilla() {
                     <tr>
                       <th style={{width:140}}>Cuenta</th>
                       <th style={{width:'8%'}}>Descripción</th>
-                      <th style={{width:475}}>Observación</th>
+                      <th style={{width:465}}>Observación</th>
                       <th style={{width:140}}>Cedula</th>
                       <th style={{width:260}}>Tercero</th>
-                      <th style={{width:110}}>C.Costo</th>
+                      <th style={{width:120}}>C.Costo</th>
                       <th style={{width:120}} className="text-end">Débito</th>
                       <th style={{width:120}} className="text-end">Crédito</th>
                       <th style={{width:36}}></th>

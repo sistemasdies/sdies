@@ -955,9 +955,9 @@ export default function AsientosPage() {
                         <tr>
                           <th className="text-center" style={{width:60}}>Item</th>
                           <th>Cuenta</th>
-                          <th style={{width:200}}>Descripción</th>
+                          <th style={{width:90}}>Descripción</th>
                           <th>Cedula</th>
-                          <th style={{width:200}}>Tercero</th>
+                          <th style={{width:80}}>Tercero</th>
                           <th style={{width:200}}>Observación</th>
                           <th>Doc ref.</th>
                           <th>Doc soporte</th>
@@ -1001,7 +1001,10 @@ export default function AsientosPage() {
                                 ) : <code>{l.cuenta}</code>}
                               </td>
                               <td className="small">
-                                {ed ? descCuenta(e.cuenta) : l.cuenta_descripcion}
+                                <span className="d-block text-truncate" style={{fontSize:'80%'}}
+                                  title={ed ? descCuenta(e.cuenta) : l.cuenta_descripcion}>
+                                  {ed ? descCuenta(e.cuenta) : l.cuenta_descripcion}
+                                </span>
                               </td>
                               <td>
                                 {ed ? (
@@ -1020,14 +1023,21 @@ export default function AsientosPage() {
                                 ) : (l.cedula || '')}
                               </td>
                               <td className="small">
-                                {ed ? nombreTerc(e.cedula) : (l.tercero_nombre || '')}
+                                <span className="d-block text-truncate" style={{fontSize:'80%'}}
+                                  title={ed ? nombreTerc(e.cedula) : (l.tercero_nombre || '')}>
+                                  {ed ? nombreTerc(e.cedula) : (l.tercero_nombre || '')}
+                                </span>
                               </td>
                               <td>
                                 {ed ? (
                                   <input className="form-control form-control-sm" maxLength={200}
                                     value={e.observacion}
                                     onChange={ev => setEdit(l.id, 'observacion', ev.target.value)} />
-                                ) : (l.observacion || '')}
+                                ) : (
+                                  <span className="d-block text-truncate" title={l.observacion || ''}>
+                                    {l.observacion || ''}
+                                  </span>
+                                )}
                               </td>
                               <td>
                                 {ed ? (
@@ -1045,38 +1055,58 @@ export default function AsientosPage() {
                               </td>
                               <td>
                                 {ed ? (
-                                  <div className="input-group input-group-sm">
+                                  <div className="d-flex flex-nowrap align-items-center gap-1">
                                     <input className="form-control form-control-sm font-monospace"
+                                      style={{flex:'0 0 105px', width:105, minWidth:105, maxWidth:105}}
                                       value={e.centro_costo} placeholder="CC"
                                       onChange={ev => setEdit(l.id, 'centro_costo', ev.target.value)}
                                       onKeyDown={ev => f3CC(ev, l.id)}
-                                      title="F3 para buscar" />
-                                    <button className="btn btn-outline-secondary btn-sm" tabIndex={-1}
+                                      title={e.centro_costo || 'F3 para buscar'} />
+                                    {(descCentro(e.centro_costo)
+                                      || (e.centro_costo && e.centro_costo === l.centro_costo ? l.cc_descripcion : '')) && (
+                                      <span className="small text-truncate flex-grow-1"
+                                        style={{fontSize:'80%'}}
+                                        title={descCentro(e.centro_costo) || l.cc_descripcion}>
+                                        {descCentro(e.centro_costo)
+                                          || (e.centro_costo === l.centro_costo ? l.cc_descripcion : '')}
+                                      </span>
+                                    )}
+                                    <button className="btn btn-outline-secondary btn-sm px-1 flex-shrink-0" tabIndex={-1}
                                       onClick={() => buscador.abrir('cc', l.id, (item, ctx) =>
                                         setEdit(ctx, 'centro_costo', item.codigo))}>
                                       <i className="bi bi-search" style={{fontSize:10}}></i>
                                     </button>
                                   </div>
-                                ) : (l.centro_costo || '')}
+                                ) : (l.centro_costo || '') && (
+                                  <div className="small d-flex flex-nowrap align-items-center gap-1">
+                                    <code>{l.centro_costo}</code>
+                                    {(l.cc_descripcion || descCentro(l.centro_costo)) && (
+                                      <span className="text-muted text-truncate"
+                                        title={l.cc_descripcion || descCentro(l.centro_costo)}>
+                                        {l.cc_descripcion || descCentro(l.centro_costo)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </td>
                               <td className="text-end">
                                 {ed ? (
-                                  <input type="number" step="any" min="0" className="form-control form-control-sm text-end"
+                                  <input type="text" inputMode="decimal" className="form-control form-control-sm text-end"
                                     value={e.vr_debitos}
                                     onChange={ev => setEdit(l.id, 'vr_debitos', ev.target.value)} />
                                 ) : (l.vr_debitos ? formatMoney(l.vr_debitos) : '')}
                               </td>
                               <td className="text-end">
                                 {ed ? (
-                                  <input type="number" step="any" min="0" className="form-control form-control-sm text-end"
+                                  <input type="text" inputMode="decimal" className="form-control form-control-sm text-end"
                                     value={e.vr_creditos}
                                     onChange={ev => setEdit(l.id, 'vr_creditos', ev.target.value)} />
                                 ) : (l.vr_creditos ? formatMoney(l.vr_creditos) : '')}
                               </td>
                               {editando && hasControl('guardar_renglon') && !bloqueada && (
                                 <td className="text-center">
-                                  <div className="d-flex justify-content-center gap-1">
-                                    <button className="btn btn-primary btn-sm"
+                                  <div className="d-flex justify-content-center flex-nowrap gap-0">
+                                    <button className="btn btn-primary btn-sm px-1"
                                       title="Guardar renglón"
                                       disabled={editSaving === l.id}
                                       onClick={() => guardarLinea(l)}>
@@ -1084,13 +1114,13 @@ export default function AsientosPage() {
                                         ? <span className="spinner-border spinner-border-sm"></span>
                                         : <i className="bi bi-check-lg"></i>}
                                     </button>
-                                    <button className="btn btn-outline-success btn-sm"
+                                    <button className="btn btn-outline-success btn-sm px-1"
                                       title="Duplicar renglón"
                                       disabled={editSaving !== null}
                                       onClick={() => duplicarLinea(l)}>
                                       <i className="bi bi-copy"></i>
                                     </button>
-                                    <div className="btn-group btn-group-vertical btn-group-sm">
+                                    <div className="btn-group btn-group-sm">
                                       <button className="btn btn-outline-secondary px-1" title="Subir renglón (intercambia datos con el superior)"
                                         disabled={l === detalle.lineas[0] || editSaving !== null}
                                         onClick={() => moverRenglon(l.id, -1)}>

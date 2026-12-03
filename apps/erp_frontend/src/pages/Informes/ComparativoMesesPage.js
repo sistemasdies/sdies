@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
 import PageHeader from '../../components/common/PageHeader';
@@ -25,13 +25,53 @@ const money = (v) => {
 };
 const celda = (v) => (parseFloat(v || 0) === 0 ? '' : money(v));
 
+// Variación de `actual` respecto a `anterior` (columna base), en porcentaje.
+// Base en cero (o inválida) devuelve '' para dejar la celda en blanco.
+const variacion = (actual, anterior) => {
+  const a = parseFloat(anterior);
+  const b = parseFloat(actual);
+  if (Number.isNaN(a) || Number.isNaN(b) || a === 0) return '';
+  return ((b - a) / a) * 100;
+};
+const formatoPct = (p) => new Intl.NumberFormat('es-CO',
+  { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(p);
+
+// Renglón de valores numéricos con columnas de porcentaje intercaladas.
+// Entre la columna j y la j+1 se inserta el % de la j+1 respecto a la j;
+// después de la última columna no se inserta porcentaje.
+const FilaValores = ({ valores = [], conPorcentajes, className = '', negClass = 'text-danger', negStyle }) => {
+  const neg = (v) => parseFloat(v || 0) < 0;
+  return (
+    <>
+      {valores.map((v, j) => {
+        const p = (conPorcentajes && j < valores.length - 1) ? variacion(valores[j + 1], v) : '';
+        const pNeg = p !== '' && p < 0;
+        return (
+          <Fragment key={j}>
+            <td className={`text-end ${className} ${neg(v) ? negClass : ''}`}
+              style={neg(v) && negStyle ? negStyle : undefined}>
+              {celda(v)}
+            </td>
+            {conPorcentajes && j < valores.length - 1 && (
+              <td className={`text-end small ${className} ${pNeg ? negClass : ''}`}
+                style={pNeg && negStyle ? negStyle : undefined}>
+                {p === '' ? '' : `${formatoPct(p)} %`}
+              </td>
+            )}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+};
+
 const hoy = new Date();
 const MES_ACTUAL = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
 const ANIO_ACTUAL = String(hoy.getFullYear());
 
 const FLT = {
   agrupacion: 'mes', inicio: MES_ACTUAL, cuenta: [], centro_costo: [],
-  comprobante: [], tercero: [], detalle_terceros: 'no',
+  comprobante: [], tercero: [], detalle_terceros: 'no', porcentajes: 'no',
 };
 
 const SiNo = ({ value, onChange, offLabel = 'No', onLabel = 'Sí' }) => (
@@ -43,7 +83,7 @@ const SiNo = ({ value, onChange, offLabel = 'No', onLabel = 'Sí' }) => (
       className={`btn btn-sm ${value === 'si' ? 'btn-success' : 'btn-outline-secondary'}`}
       onClick={() => onChange('si')}>{onLabel}</button>
   </div>
-);const STICKY = { position: 'sticky', backgroundColor:'#343a40', color:'#fff', zIndex:2 };
+);const STICKY = { position: 'sticky', top: 0, backgroundColor:'#343a40', color:'#fff', zIndex:2 };
 const STICKY2 = { position: 'sticky', backgroundColor:'#343a40', color:'#fff', zIndex:3 };
 const COL_COD = { position:'sticky', left:0,   zIndex:1, backgroundColor:'#fff' };
 const COL_DESC= { position:'sticky', left:96,  zIndex:1, backgroundColor:'#fff' };
@@ -53,16 +93,12 @@ const COL_DESC_HEAD= { ...STICKY, left:96, zIndex:3 };
 const NEG = '#ffb3b3';
 
 // Renglón de subtotal dentro del cuerpo (TOTAL INGRESOS / TOTAL GASTOS).
-const FilaSubtotal = ({ etiqueta, valores = [], total }) => (
+const FilaSubtotal = ({ etiqueta, valores = [], total, conPorcentajes }) => (
   <tr className="table-light fw-bold">
     <td style={{ ...COL_COD, backgroundColor:'#eef1f5' }}></td>
     <td style={{ ...COL_DESC, backgroundColor:'#eef1f5' }}>{etiqueta}</td>
-    {valores.map((v, j) => (
-      <td key={j} className="text-end fw-bold"
-        style={parseFloat(v || 0) < 0 ? { color:'#b02a37' } : undefined}>
-        {celda(v)}
-      </td>
-    ))}
+    <FilaValores valores={valores} conPorcentajes={conPorcentajes}
+      className="fw-bold" negStyle={{ color:'#b02a37' }} />
     <td className="text-end fw-bold"
       style={parseFloat(total || 0) < 0 ? { color:'#b02a37' } : undefined}>
       {money(total)}
@@ -71,19 +107,15 @@ const FilaSubtotal = ({ etiqueta, valores = [], total }) => (
 );
 
 // Renglón del pie: etiqueta a la izquierda, 12 meses y el total del período.
-const FilaPie = ({ etiqueta, valores = [], total, destacado }) => (
+const FilaPie = ({ etiqueta, valores = [], total, destacado, conPorcentajes }) => (
   <tr style={destacado ? { backgroundColor:'#16191d' } : undefined}>
     <td style={{ ...COL_COD, backgroundColor:'#343a40' }}></td>
     <td style={{ ...COL_DESC, backgroundColor:'#343a40', color:'#fff' }}
       className={destacado ? 'fw-bold' : 'fw-semibold'}>
       {etiqueta}
     </td>
-    {valores.map((v, j) => (
-      <td key={j} className={`text-end ${destacado ? 'fw-bold' : 'fw-semibold'}`}
-        style={parseFloat(v || 0) < 0 ? { color: NEG } : undefined}>
-        {celda(v)}
-      </td>
-    ))}
+    <FilaValores valores={valores} conPorcentajes={conPorcentajes}
+      className={destacado ? 'fw-bold' : 'fw-semibold'} negStyle={{ color: NEG }} />
     <td className={`text-end ${destacado ? 'fw-bold' : 'fw-semibold'}`}
       style={parseFloat(total || 0) < 0 ? { color: NEG } : undefined}>
       {money(total)}
@@ -119,6 +151,7 @@ export default function ComparativoMesesPage() {
         comprobante:      g.comprobante      ?? f.comprobante,
         tercero:          g.tercero          ?? f.tercero,
         detalle_terceros: g.detalle_terceros ?? f.detalle_terceros,
+        porcentajes:      g.porcentajes      ?? f.porcentajes,
       }));
     }
   }, [prefsListo]);
@@ -163,6 +196,7 @@ export default function ComparativoMesesPage() {
   };
 
   const porAnios = filtros.agrupacion === 'anio';
+  const conPorcentajes = filtros.porcentajes === 'si';
   const etiquetas = data?.etiquetas || [];
   const subetiquetas = data?.subetiquetas || [];
   const etiquetaTotal = data?.etiqueta_total_periodo || 'Total 12 meses';
@@ -211,66 +245,72 @@ export default function ComparativoMesesPage() {
         {/* Filtros */}
         <div className="card border-0 shadow-sm mb-3">
           <div className="card-body py-2">
-            <div className="row g-2 align-items-end mb-2">
-              <div className="col-md-3">
-                <label className="form-label small mb-1">Agrupar por</label>
-                <div className="btn-group w-100" role="group">
-                  <button type="button"
+            <div className="d-flex flex-wrap align-items-end gap-2">
+              <div>
+                <label className="form-label small mb-1 d-block">Agrupar por</label>
+                <div className="btn-group" role="group">
+                  <button type="button" style={{ minWidth: 58 }}
                     className={`btn btn-sm ${porAnios ? 'btn-outline-secondary' : 'btn-success'}`}
-                    onClick={() => cambiarAgrupacion('mes')}>
-                    <i className="bi bi-calendar3 me-1"></i>Meses
-                  </button>
-                  <button type="button"
+                    onClick={() => cambiarAgrupacion('mes')}>Meses</button>
+                  <button type="button" style={{ minWidth: 58 }}
                     className={`btn btn-sm ${porAnios ? 'btn-success' : 'btn-outline-secondary'}`}
-                    onClick={() => cambiarAgrupacion('anio')}>
-                    <i className="bi bi-calendar-range me-1"></i>Años
-                  </button>
+                    onClick={() => cambiarAgrupacion('anio')}>Años</button>
                 </div>
               </div>
-              <div className="col-md-2">
-                <label className="form-label small mb-1">{porAnios ? 'Año inicial' : 'Mes inicial'}</label>
+
+              <div>
+                <label className="form-label small mb-1 d-block">
+                  {porAnios ? 'Año inicial' : 'Mes inicial'}
+                </label>
                 <input type={porAnios ? 'number' : 'month'} className="form-control form-control-sm"
+                  style={{ width: 150 }}
                   value={filtros.inicio} min={porAnios ? 1900 : undefined} max={porAnios ? 2999 : undefined}
                   step={porAnios ? 1 : undefined}
                   onChange={e => setFiltros(f => ({ ...f, inicio: e.target.value }))} />
-                <small className="text-muted">
-                  {porAnios ? 'Cubre 12 años hacia adelante' : 'Cubre 12 meses hacia adelante'}
-                </small>
               </div>
-              <div className="col-md-4">
-                <label className="form-label small mb-1">Cuentas (clase 4 y 5 si no elige)</label>
+
+              <div style={{ minWidth: 200 }}>
+                <label className="form-label small mb-1 d-block">Cuentas (clase 4 y 5 si no elige)</label>
                 <MultiSelect options={opciones.cuentas} value={filtros.cuenta}
                   getKey={c => c.codigo} getLabel={c => `${c.codigo} — ${c.descripcion}`}
                   onChange={v => setFiltros(f => ({ ...f, cuenta: v }))}
                   placeholder="Todas las de Ingreso y Gasto" />
               </div>
-              <div className="col-md-3">
-                <label className="form-label small mb-1">Centro de costo</label>
+
+              <div style={{ minWidth: 170 }}>
+                <label className="form-label small mb-1 d-block">Centro de costo</label>
                 <MultiSelect options={opciones.centros} value={filtros.centro_costo}
                   getKey={cc => cc.codigo} getLabel={cc => `${cc.codigo} — ${cc.descripcion}`}
                   onChange={v => setFiltros(f => ({ ...f, centro_costo: v }))} />
               </div>
-              <div className="col-md-3">
-                <label className="form-label small mb-1">Comprobante</label>
+
+              <div style={{ minWidth: 170 }}>
+                <label className="form-label small mb-1 d-block">Comprobante</label>
                 <MultiSelect options={opciones.comprobantes} value={filtros.comprobante}
                   getKey={c => c.codigo} getLabel={c => `${c.codigo} — ${c.descripcion || ''}`}
                   onChange={v => setFiltros(f => ({ ...f, comprobante: v }))} />
               </div>
-            </div>
 
-            <div className="row g-2 align-items-end">
-              <div className="col-md-4">
-                <label className="form-label small mb-1">Terceros</label>
+              <div style={{ minWidth: 190 }}>
+                <label className="form-label small mb-1 d-block">Terceros</label>
                 <MultiSelect options={opciones.terceros} value={filtros.tercero}
                   getKey={t => t.cedula} getLabel={t => `${t.cedula} — ${t.nombre_completo}`}
                   onChange={v => setFiltros(f => ({ ...f, tercero: v }))} />
               </div>
-              <div className="col-md-2">
-                <label className="form-label small mb-1">Detalle de terceros</label>
+
+              <div>
+                <label className="form-label small mb-1 d-block">Detalle de terceros</label>
                 <SiNo value={filtros.detalle_terceros}
                   onChange={v => setFiltros(f => ({ ...f, detalle_terceros: v }))} />
               </div>
-              <div className="col-md-6 d-flex gap-2 align-items-end">
+
+              <div>
+                <label className="form-label small mb-1 d-block">Porcentajes</label>
+                <SiNo value={filtros.porcentajes}
+                  onChange={v => setFiltros(f => ({ ...f, porcentajes: v }))} />
+              </div>
+
+              <div className="d-flex gap-2">
                 <button className="btn btn-primary btn-sm px-3" onClick={buscar}>
                   <i className="bi bi-search me-1"></i>Generar
                 </button>
@@ -302,14 +342,22 @@ export default function ComparativoMesesPage() {
                     <th style={{ ...COL_COD_HEAD, minWidth:96 }}>Cedula</th>
                     <th style={{ ...COL_DESC_HEAD, minWidth:240 }}>Descripción</th>
                     {etiquetas.map((m, i) => (
-                      <th key={i} className="text-end" style={{ ...STICKY, minWidth:110 }}>
-                        {m}
-                        {subetiquetas[i] && (
-                          <div style={{ fontSize:'0.68rem', fontWeight:400, opacity:0.75 }}>
-                            {subetiquetas[i]}
-                          </div>
+                      <Fragment key={i}>
+                        <th className="text-end" style={{ ...STICKY, minWidth:110 }}>
+                          {m}
+                          {subetiquetas[i] && (
+                            <div style={{ fontSize:'0.68rem', fontWeight:400, opacity:0.75 }}>
+                              {subetiquetas[i]}
+                            </div>
+                          )}
+                        </th>
+                        {conPorcentajes && i < etiquetas.length - 1 && (
+                          <th className="text-end" title="Variación respecto al periodo anterior"
+                            style={{ ...STICKY, minWidth:72, fontWeight:400, opacity:0.75 }}>
+                            %
+                          </th>
                         )}
-                      </th>
+                      </Fragment>
                     ))}
                     <th className="text-end" style={{ ...STICKY, minWidth:120 }}>
                       {etiquetaTotal}
@@ -320,7 +368,7 @@ export default function ComparativoMesesPage() {
                   {renglones.map((r, i) => {
                     if (r.esSubtotal) {
                       return <FilaSubtotal key={`sub-${i}`} etiqueta={r.etiqueta}
-                        valores={r.valores} total={r.total} />;
+                        valores={r.valores} total={r.total} conPorcentajes={conPorcentajes} />;
                     }
                     const esTercero = r.esTercero;
                     const bgCelda = esTercero ? '#fafbff' : '#fff';
@@ -339,11 +387,8 @@ export default function ComparativoMesesPage() {
                                       paddingLeft: esTercero ? 32 : 8 }}>
                           <span className="small">{r.descripcion}</span>
                         </td>
-                        {(r.valores || []).map((v, j) => (
-                          <td key={j} className={`text-end ${esTercero ? 'small' : ''} ${neg(v) ? 'text-danger fw-bold' : ''}`}>
-                            {celda(v)}
-                          </td>
-                        ))}
+                        <FilaValores valores={r.valores || []} conPorcentajes={conPorcentajes}
+                          className={esTercero ? 'small' : ''} negClass="text-danger fw-bold" />
                         <td className={`text-end ${neg(r.total) ? 'text-danger fw-bold' : 'fw-bold'}`}>
                           {money(r.total)}
                         </td>
@@ -354,10 +399,12 @@ export default function ComparativoMesesPage() {
                 <tfoot className="table-dark">
                   {hayOtros && (
                     <FilaPie etiqueta="OTRAS CUENTAS"
-                      valores={data.total_otros} total={data.total_otros_periodo} />
+                      valores={data.total_otros} total={data.total_otros_periodo}
+                      conPorcentajes={conPorcentajes} />
                   )}
                   <FilaPie etiqueta="SUPERÁVIT / DÉFICIT" destacado
-                    valores={data.superavit} total={data.superavit_periodo} />
+                    valores={data.superavit} total={data.superavit_periodo}
+                    conPorcentajes={conPorcentajes} />
                 </tfoot>
               </table>
               {filtros.detalle_terceros === 'si' && (
