@@ -568,6 +568,7 @@ class MoviContViewSet(viewsets.GenericViewSet):
     def importar(self, request):
         modo      = request.data.get('modo')
         registros = request.data.get('registros')
+        simular   = bool(request.data.get('simular'))
         if modo not in ('solo_nuevos', 'reemplazar', 'ambos'):
             return Response(
                 {'detail': "Modo inválido. Use 'solo_nuevos', 'reemplazar' o 'ambos'."},
@@ -734,10 +735,12 @@ class MoviContViewSet(viewsets.GenericViewSet):
                 existente.deleted_at = None
                 existente.deleted_by = None
                 existente.updated_by = request.user
-                existente.save()
+                if not simular:
+                    existente.save()
                 actualizados += 1
             else:
-                MoviCont.objects.create(created_by=request.user, **kwargs)
+                if not simular:
+                    MoviCont.objects.create(created_by=request.user, **kwargs)
                 creados += 1
 
         return Response({
@@ -745,4 +748,5 @@ class MoviContViewSet(viewsets.GenericViewSet):
             'actualizados': actualizados,
             'omitidos':    omitidos,
             'errores':     errores,
+            'simulado':    simular,
         })

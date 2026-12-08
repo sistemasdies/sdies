@@ -13,6 +13,7 @@ from apps.users.models import Permission, Role, User
 
 PREVIEW = '/api/correccion-datos/preview/'
 APLICAR = '/api/correccion-datos/aplicar/'
+ELIMINAR = '/api/correccion-datos/eliminar/'
 
 
 def _rol_con_acceder(login):
@@ -267,3 +268,80 @@ class BorradoDuroTest(CorreccionDatosBase):
         self.tercero.soft_delete()
         self.client.post(BORRADO_DURO, {'confirmacion': 'BORRAR'}, format='json')
         self.assertTrue(AuditLog.objects.filter(action='BORRADO_DURO').exists())
+
+
+class EliminarTest(CorreccionDatosBase):
+    """Borrado duro de los registros que cumplen los filtros."""
+
+    def test_requiere_confirmacion(self):
+        r = self.client.post(ELIMINAR, {'tabla': 'movicont',
+                                        'filtros': {'observacion': 'Diezmo'},
+                                        'confirmacion': 'NO'}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(MoviCont.objects.count(), 3)
+
+    def test_tabla_invalida(self):
+        r = self.client.post(ELIMINAR, {'tabla': 'nope', 'filtros': {},
+                                        'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_sin_coincidencias(self):
+        r = self.client.post(ELIMINAR, {'tabla': 'movicont',
+                                        'filtros': {'observacion': 'NoExiste'},
+                                        'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_elimina_solo_registros_filtrados(self):
+        r = self.client.post(ELIMINAR, {'tabla': 'movicont',
+                                        'filtros': {'observacion': 'Diezmo'},
+                                        'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['total'], 2)
+        self.assertEqual(r.data['eliminados'], 2)
+        self.assertEqual(r.data['protegidos'], 0)
+        self.assertFalse(MoviCont.all_objects.filter(pk=self.m1.pk).exists())
+        self.assertFalse(MoviCont.all_objects.filter(pk=self.m2.pk).exists())
+        self.assertTrue(MoviCont.all_objects.filter(pk=self.m3.pk).exists())
+
+    def test_protegidos_no_se_eliminan(self):
+        # El tercero está referenciado por un movimiento (FK PROTECT).
+        MoviCont.objects.create(
+            cod_comprob=self.comprobante, num_comprob=9, item_comprob=1,
+            fecha=datetime.date(2025, 7, 1), cuenta=self.cuenta,
+            observacion='Referencia', cedula=self.tercero,
+            centro_costo=self.centro, vr_debitos=10, vr_creditos=0)
+        r = self.client.post(ELIMINAR, {'tabla': 'terceros',
+                                        'filtros': {'cedula': '1001'},
+                                        'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['protegidos'], 1)
+        self.assertEqual(r.data['eliminados'], 0)
+        self.assertTrue(Tercero.all_objects.filter(pk=self.tercero.pk).exists())
+
+    def test_plantilla_elimina_detalles_en_cascada(self):
+        p = PlantillaContable.objects.create(cod_plantilla='P1', nombre='Ingresos')
+        DetallePlantilla.objects.create(plantilla=p, item=1, cuenta='110505', tipo_mov='D')
+        r = self.client.post(ELIMINAR, {'tabla': 'plantillas',
+                                        'filtros': {'cod_plantilla': 'P1'},
+                                        'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['eliminados'], 1)
+        self.assertFalse(PlantillaContable.all_objects.filter(pk=p.pk).exists())
+        self.assertFalse(DetallePlantilla.all_objects.exists())
+
+    def test_bloquea_fecha_cierre(self):
+        user = _rol_con_acceder('cierredel')
+        user.fecha_cierre = datetime.date(2025, 12, 31)
+        user.save()
+        self.client.force_authenticate(user)
+        r = self.client.post(ELIMINAR, {'tabla': 'movicont',
+                                        'filtros': {'observacion': 'Diezmo'},
+                                        'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(MoviCont.objects.count(), 3)
+
+    def test_registra_auditoria(self):
+        self.client.post(ELIMINAR, {'tabla': 'movicont',
+                                    'filtros': {'observacion': 'Diezmo'},
+                                    'confirmacion': 'ELIMINAR'}, format='json')
+        self.assertTrue(AuditLog.objects.filter(action='BULK_DELETE').exists())

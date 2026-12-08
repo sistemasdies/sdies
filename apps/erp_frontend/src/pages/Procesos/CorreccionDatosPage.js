@@ -3,7 +3,7 @@ import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
 import PageHeader from '../../components/common/PageHeader';
 import MultiSelect from '../../components/common/MultiSelect';
-import { previewCorreccion, aplicarCorreccion, getBorradoDuro, ejecutarBorradoDuro } from '../../api/correccionDatos';
+import { previewCorreccion, aplicarCorreccion, eliminarCorreccion, getBorradoDuro, ejecutarBorradoDuro } from '../../api/correccionDatos';
 import { getCuentas } from '../../api/cuentas';
 import { getCentrosCosto } from '../../api/centrosCosto';
 import { getTerceros } from '../../api/terceros';
@@ -59,12 +59,14 @@ export default function CorreccionDatosPage() {
     estados: [], congregaciones: [],
   });
   const [preview, setPreview]   = useState(null);
-  const [acuse, setAcuse]       = useState(false);
+  const [accion, setAccion]     = useState(null); // 'modificar' | 'eliminar' | null
   const [campo, setCampo]       = useState('');
   const [valor, setValor]       = useState('');
   const [confirmText, setConfirmText] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState('');
   const [cargando, setCargando] = useState(false);
   const [aplicando, setAplicando] = useState(false);
+  const [eliminando, setEliminando] = useState(false);
   const [bd, setBd] = useState({
     open: false, loading: false, preview: null, confirm: '', ejecutando: false, result: null,
   });
@@ -83,16 +85,18 @@ export default function CorreccionDatosPage() {
     setTabla(t);
     setFiltros(FILTROS_DEFAULT[t]);
     setPreview(null);
-    setAcuse(false);
+    setAccion(null);
     setCampo('');
     setValor('');
     setConfirmText('');
+    setConfirmDelete('');
   };
 
   const setFiltro = (k, v) => {
     setFiltros(f => ({ ...f, [k]: v }));
     setPreview(null);
-    setAcuse(false);
+    setAccion(null);
+    setConfirmDelete('');
   };
 
   const buscar = async () => {
@@ -100,9 +104,10 @@ export default function CorreccionDatosPage() {
       setCargando(true);
       const res = await previewCorreccion({ tabla, filtros });
       setPreview(res.data);
-      setAcuse(false);
+      setAccion(null);
       setCampo('');
       setValor('');
+      setConfirmDelete('');
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Error al buscar registros');
     } finally {
@@ -122,7 +127,8 @@ export default function CorreccionDatosPage() {
     return String(valor).trim() !== '';
   };
 
-  const puedeAplicar = acuse && valorValido() && confirmText.trim().toUpperCase() === 'CONFIRMAR' && !aplicando;
+  const puedeAplicar = accion === 'modificar' && valorValido() && confirmText.trim().toUpperCase() === 'CONFIRMAR' && !aplicando;
+  const puedeEliminar = accion === 'eliminar' && confirmDelete.trim().toUpperCase() === 'ELIMINAR' && !eliminando;
 
   const aplicar = async () => {
     if (!puedeAplicar) return;
@@ -132,7 +138,7 @@ export default function CorreccionDatosPage() {
         tabla, filtros, campo, valor, confirmacion: confirmText,
       });
       toast.success(`Se actualizaron ${res.data.actualizados} registro(s).`);
-      setAcuse(false);
+      setAccion(null);
       setCampo('');
       setValor('');
       setConfirmText('');
@@ -143,6 +149,38 @@ export default function CorreccionDatosPage() {
     } finally {
       setAplicando(false);
     }
+  };
+
+  const eliminar = async () => {
+    if (!puedeEliminar) return;
+    try {
+      setEliminando(true);
+      const res = await eliminarCorreccion({
+        tabla, filtros, confirmacion: confirmDelete,
+      });
+      const { eliminados = 0, protegidos = 0 } = res.data || {};
+      toast.success(`Se eliminaron definitivamente ${eliminados} registro(s).`);
+      if (protegidos > 0) {
+        toast.error(`${protegidos} registro(s) no se eliminaron porque están en uso (protegidos).`);
+      }
+      setAccion(null);
+      setConfirmDelete('');
+      buscar();
+    } catch (e) {
+      const d = e.response?.data?.detail;
+      toast.error(Array.isArray(d) ? d.join(' ') : (d || 'Error al ejecutar el borrado duro'));
+    } finally {
+      setEliminando(false);
+    }
+  };
+
+  const cancelarSeleccion = () => {
+    setPreview(null);
+    setAccion(null);
+    setCampo('');
+    setValor('');
+    setConfirmText('');
+    setConfirmDelete('');
   };
 
   const cellValor = (col, fila) => {
@@ -182,13 +220,14 @@ export default function CorreccionDatosPage() {
       <TopBar title="Corrección de Datos" />
       <div className="p-4">
         <PageHeader title="Corrección de Datos"
-          subtitle="Modificación masiva de registros — filtre, confirme y aplique un cambio en bloque">
+          subtitle="Modificación y eliminación masiva de registros — filtre, confirme y aplique un cambio en bloque">
         </PageHeader>
 
         <div className="alert alert-warning border-0">
           <i className="bi bi-exclamation-triangle me-2"></i>
-          Esta herramienta <strong>se sobrescribe un campo en todos los registros que cumplan los filtros</strong>.
-          Revise la vista previa y confirme antes de aplicar. La operación queda registrada en la bitácora.
+          Esta herramienta <strong>sobrescribe un campo en todos los registros que cumplan los filtros</strong> o
+          <strong> los elimina definitivamente</strong>. Revise la vista previa y confirme antes de aplicar.
+          La operación queda registrada en la bitácora.
         </div>
 
         {/* Paso 1: tabla */}
@@ -224,7 +263,7 @@ export default function CorreccionDatosPage() {
         {/* Paso 2: filtros */}
         <div className="card border-0 shadow-sm mb-3">
           <div className="card-body">
-            <div className="text-muted small fw-semibold mb-3">2. Filtre los registros a modificar</div>
+            <div className="text-muted small fw-semibold mb-3">2. Filtre los registros a modificar o eliminar</div>
 
             {tabla === 'movicont' && (
               <>
@@ -627,12 +666,23 @@ export default function CorreccionDatosPage() {
                     </table>
                   </div>
 
-                  <div className="form-check">
-                    <input className="form-check-input" type="checkbox" id="acuse"
-                      checked={acuse} onChange={e => setAcuse(e.target.checked)} />
-                    <label className="form-check-label fw-semibold" htmlFor="acuse">
+                  <div className="d-flex flex-wrap gap-2">
+                    <button type="button"
+                      className={`btn btn-sm ${accion === 'modificar' ? 'btn-success' : 'btn-outline-success'}`}
+                      onClick={() => { setAccion('modificar'); setConfirmDelete(''); }}>
+                      <i className="bi bi-pencil-square me-1"></i>
                       Confirmo que quiero modificar estos <strong>{preview.total}</strong> registro(s).
-                    </label>
+                    </button>
+                    <button type="button"
+                      className={`btn btn-sm ${accion === 'eliminar' ? 'btn-danger' : 'btn-outline-danger'}`}
+                      onClick={() => { setAccion('eliminar'); setCampo(''); setValor(''); setConfirmText(''); }}>
+                      <i className="bi bi-trash-fill me-1"></i>
+                      Confirmo que quiero <strong>ELIMINAR</strong> estos <strong>{preview.total}</strong> registro(s) con borrado duro.
+                    </button>
+                    <button type="button" className="btn btn-outline-secondary btn-sm"
+                      onClick={cancelarSeleccion}>
+                      <i className="bi bi-x-lg me-1"></i>Cancelar
+                    </button>
                   </div>
                 </>
               )}
@@ -640,13 +690,13 @@ export default function CorreccionDatosPage() {
           </div>
         )}
 
-        {/* Paso 4: cambio */}
-        {preview && preview.total > 0 && acuse && (
+        {/* Paso 4: modificación */}
+        {preview && preview.total > 0 && accion === 'modificar' && (
           <div className="card border-0 shadow-sm mb-3 border-start border-4 border-warning">
             <div className="card-body">
-              <div className="text-muted small fw-semibold mb-3">4. Elija el campo y el nuevo valor</div>
-              <div className="row g-2">
-                <div className="col-md-5">
+              <div className="text-muted small fw-semibold mb-2">4. Elija el campo y el nuevo valor</div>
+              <div className="row g-2 align-items-end">
+                <div className="col-12 col-md-3">
                   <label className="form-label small mb-0">Campo a modificar</label>
                   <select className="form-select form-select-sm" value={campo}
                     onChange={e => { setCampo(e.target.value); setValor(''); }}>
@@ -656,7 +706,7 @@ export default function CorreccionDatosPage() {
                     ))}
                   </select>
                 </div>
-                <div className="col-md-7">
+                <div className="col-12 col-md-4">
                   <label className="form-label small mb-0">Nuevo valor</label>
                   {!campoDef && <input className="form-control form-control-sm" disabled placeholder="Elija un campo" />}
 
@@ -784,22 +834,51 @@ export default function CorreccionDatosPage() {
                     </select>
                   )}
                 </div>
-              </div>
-
-              <hr />
-              <div className="row g-2 align-items-end">
-                <div className="col-md-5">
+                <div className="col-6 col-md-2">
                   <label className="form-label small mb-0">
-                    Para confirmar, escriba <code>CONFIRMAR</code>
+                    Confirmar <code>CONFIRMAR</code>
                   </label>
                   <input className="form-control form-control-sm" value={confirmText}
                     onChange={e => setConfirmText(e.target.value)} placeholder="CONFIRMAR" />
                 </div>
-                <div className="col-md-7">
-                  <button className="btn btn-danger btn-sm" onClick={aplicar} disabled={!puedeAplicar}>
+                <div className="col-6 col-md-3">
+                  <button className="btn btn-danger btn-sm w-100" onClick={aplicar} disabled={!puedeAplicar}>
                     {aplicando
-                      ? <><span className="spinner-border spinner-border-sm me-2"></span>Aplicando...</>
-                      : <><i className="bi bi-check2-circle me-2"></i>Aplicar a {preview.total} registro(s)</>}
+                      ? <><span className="spinner-border spinner-border-sm me-1"></span>Aplicando...</>
+                      : <><i className="bi bi-check2-circle me-1"></i>Aplicar a {preview.total} registro(s)</>}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Paso 4: eliminación con borrado duro */}
+        {preview && preview.total > 0 && accion === 'eliminar' && (
+          <div className="card border-0 shadow-sm mb-3 border-start border-4 border-danger">
+            <div className="card-body">
+              <div className="text-muted small fw-semibold mb-2">4. Confirme el borrado duro</div>
+              <div className="alert alert-danger border-0 py-2 mb-2 small">
+                <i className="bi bi-exclamation-octagon me-2"></i>
+                Se eliminarán <strong>definitivamente {preview.total} registro(s)</strong> de la tabla
+                <strong> {TABLAS.find(t => t.id === tabla)?.label || tabla}</strong>. Esta acción no se puede deshacer.
+                Si algún registro tiene dependientes, también se eliminarán en cascada.
+              </div>
+              <div className="row g-2 align-items-end">
+                <div className="col-12 col-md-5">
+                  <label className="form-label small mb-0">
+                    Para confirmar, escriba <code className="text-danger">ELIMINAR</code>
+                  </label>
+                  <input className="form-control form-control-sm" value={confirmDelete}
+                    onChange={e => setConfirmDelete(e.target.value)} placeholder="ELIMINAR"
+                    disabled={eliminando}
+                    onKeyDown={e => { if (e.key === 'Enter') eliminar(); }} />
+                </div>
+                <div className="col-12 col-md-4">
+                  <button className="btn btn-danger btn-sm w-100" onClick={eliminar} disabled={!puedeEliminar}>
+                    {eliminando
+                      ? <><span className="spinner-border spinner-border-sm me-1"></span>Eliminando...</>
+                      : <><i className="bi bi-trash-fill me-1"></i>Aplicar Borrado Duro</>}
                   </button>
                 </div>
               </div>

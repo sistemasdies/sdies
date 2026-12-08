@@ -758,3 +758,64 @@ class AplicarView(_BaseCorreccion):
 
         return Response({'actualizados': actualizados, 'campo': campo,
                          'valor': str(valor_db)})
+
+
+class EliminarView(_BaseCorreccion):
+    """POST { tabla, filtros, confirmacion } → borra físicamente los registros filtrados."""
+
+    def post(self, request):
+        tabla = request.data.get('tabla')
+        if not self._validar_tabla(tabla):
+            return Response({'detail': 'Tabla no válida.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if str(request.data.get('confirmacion') or '').strip().upper() != 'ELIMINAR':
+            return Response({'detail': 'Debe escribir ELIMINAR para ejecutar el borrado duro.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        filtros = request.data.get('filtros') or {}
+        qs = TABLAS[tabla]['qs'](filtros, request.user)
+        total = qs.count()
+        if total == 0:
+            return Response({'detail': 'No hay registros que cumplan los filtros.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Fecha de cierre solo aplica a movimientos contables.
+        if tabla == 'movicont':
+            cierre = fecha_cierre_usuario(request.user)
+            if cierre is not None:
+                bloqueados = qs.filter(fecha__lte=cierre).count()
+                if bloqueados:
+                    return Response(
+                        {'detail': f"{bloqueados} registro(s) tienen fecha igual o anterior a "
+                                   f"{cierre.isoformat()} (su fecha de cierre) y no pueden eliminarse."},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+        modelo = qs.model
+        pks = list(qs.values_list('pk', flat=True))
+        eliminados = 0
+        protegidos = 0
+        with transaction.atomic():
+            for pk in pks:
+                try:
+                    with transaction.atomic():
+                        modelo.all_objects.get(pk=pk).delete()
+                    eliminados += 1
+                except ProtectedError:
+                    protegidos += 1
+                except modelo.DoesNotExist:
+                    # Ya fue eliminado como dependiente en cascada de otro registro.
+                    pass
+
+            try:
+                from apps.audit.models import AuditLog
+                AuditLog.objects.create(
+                    user=request.user, action='BULK_DELETE',
+                    resource=TABLAS[tabla]['modelo'], resource_id='multiple',
+                    before_data={'tabla': tabla, 'filtros': filtros, 'total': total},
+                    after_data={'eliminados': eliminados, 'protegidos': protegidos},
+                    endpoint=request.path, http_method=request.method,
+                )
+            except Exception:
+                pass
+
+        return Response({'total': total, 'eliminados': eliminados, 'protegidos': protegidos})

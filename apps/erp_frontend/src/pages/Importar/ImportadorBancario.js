@@ -128,6 +128,49 @@ const extraerDocSoporte = (columnas) => {
   return '';
 };
 
+// ── Observación para MoviCont ──────────────────────────────────────────────
+// Comunicación + " " + Transacción (cadenas originales del CSV), con espacios
+// colapsados, frases repetidas eliminadas (se conserva la primera aparición)
+// y truncada a 200 caracteres (máximo de MoviCont.observacion).
+const construirObservacion = (comunicacion, transaccion) => {
+  const texto = [comunicacion, transaccion]
+    .map(s => String(s || ''))
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!texto) return '';
+
+  let palabras = texto.split(' ');
+
+  // Elimina frases repetidas de 2+ palabras, comparando sin mayúsculas ni
+  // acentos (normalizarTexto). Se repite hasta que no queden duplicados.
+  let cambio = true;
+  while (cambio) {
+    cambio = false;
+    const claves = palabras.map(normalizarTexto);
+    const borrado = new Array(palabras.length).fill(false);
+
+    for (let L = Math.floor(palabras.length / 2); L >= 2; L--) {
+      for (let i = 0; i + L <= palabras.length; i++) {
+        if (borrado.slice(i, i + L).some(Boolean)) continue;
+        const firma = claves.slice(i, i + L).join(' ');
+        if (!firma.replace(/ /g, '')) continue;
+        for (let j = i + L; j + L <= palabras.length; j++) {
+          if (borrado.slice(j, j + L).some(Boolean)) continue;
+          if (claves.slice(j, j + L).join(' ') === firma) {
+            for (let k = j; k < j + L; k++) borrado[k] = true;
+            cambio = true;
+          }
+        }
+      }
+    }
+    if (cambio) palabras = palabras.filter((_, i) => !borrado[i]);
+  }
+
+  return palabras.join(' ').slice(0, 200).trim();
+};
+
 // ── Sugerencia de centro de costo por código postal ─────────────────────────
 // Toma el código postal como indicio y devuelve el centro de costo válido más
 // parecido: el de 4 dígitos con mayor prefijo común (normalmente el que
@@ -338,6 +381,11 @@ const borrarBorrador = () => {
 export default function ImportadorBancario() {
   const [paso, setPaso] = useState(1);
   const [cargando, setCargando] = useState(false);
+
+  // Verificación previa a la importación (simulación sin escrituras)
+  const [verificando, setVerificando] = useState(false);
+  const [resultado, setResultado] = useState(null);       // última respuesta (simulada o real)
+  const [verificado, setVerificado] = useState(false);    // la última verificación no tuvo errores
 
   // Catálogos
   const [comprobantes, setComprobantes] = useState([]);
@@ -912,7 +960,7 @@ export default function ImportadorBancario() {
       const anio = base.fecha ? base.fecha.slice(0, 4) : '';
       const docRef = `Bank ${anio}-${base.numero_transaccion || numComprob}`.slice(0, 14);
       const docSoporte = extraerDocSoporte([base.descripcion, base.referencia]);
-      const observacion = [base.descripcion, base.referencia].filter(Boolean).join(' ').slice(0, 200);
+      const observacion = construirObservacion(base.referencia, base.descripcion);
       const tipo = base.tipo;
       let item = 1;
 
@@ -962,6 +1010,12 @@ export default function ImportadorBancario() {
   const movimientosSalida = useMemo(() =>
     new Set(lineasSalida.map(l => `${l.cod_comprob}|${l.num_comprob}`)).size, [lineasSalida]);
 
+  // Cualquier cambio en las líneas invalida la verificación anterior.
+  useEffect(() => {
+    setResultado(null);
+    setVerificado(false);
+  }, [lineasSalida]);
+
   const descargarCSV = () => {
     const enc = ['CodComprob', 'NumComprob', 'ItemComprob', 'Cuenta', 'DocRef', 'Observacion',
       'Cedula', 'CentroCosto', 'DocSoporte', 'VrDebitos', 'VrCreditos', 'Fecha'];
@@ -979,13 +1033,37 @@ export default function ImportadorBancario() {
     a.click();
   };
 
+  const verificar = async () => {
+    if (!lineasSalida.length) { toast.error('No hay líneas para verificar'); return; }
+    setVerificando(true);
+    try {
+      const r = await importarMovimientos({
+        modo: 'solo_nuevos', registros: lineasSalida, simular: true,
+      });
+      setResultado(r.data);
+      setVerificado(!r.data.errores.length);
+      if (r.data.errores.length) {
+        toast.error(`${r.data.errores.length} línea(s) con error. Corrija antes de importar.`);
+      } else {
+        toast.success(`Verificación correcta: ${r.data.creados} por crear, ${r.data.omitidos} ya existen.`);
+      }
+    } catch (err) {
+      setResultado(null);
+      setVerificado(false);
+      toast.error(err.response?.data?.detail || 'Error al verificar');
+    } finally { setVerificando(false); }
+  };
+
   const importar = async () => {
     guardarAprendizaje();
     if (!comprobante) { toast.error('Seleccione el comprobante'); return; }
     if (!cuentaBanco) { toast.error('Seleccione la cuenta contable del banco'); return; }
+    if (!verificado) { toast.error('Verifique la salida antes de importar'); return; }
     setCargando(true);
     try {
       const r = await importarMovimientos({ modo: 'solo_nuevos', registros: lineasSalida });
+      setResultado(r.data);
+      setVerificado(false);
       toast.success(`${r.data.creados} creado(s), ${r.data.actualizados} actualizado(s), ${r.data.omitidos} omitido(s)`);
       if (r.data.errores.length) {
         // Si quedaron errores, se conserva el borrador para reintentar.
@@ -1625,6 +1703,62 @@ export default function ImportadorBancario() {
               </table>
             </div>
 
+            {resultado && (
+              <div className="mt-3">
+                <div className="d-flex flex-wrap gap-2 mb-2">
+                  <span className="badge bg-success">Se crearán: {resultado.creados}</span>
+                  <span className="badge bg-secondary">Ya existen (se omiten): {resultado.omitidos}</span>
+                  <span className={`badge ${resultado.errores.length ? 'bg-danger' : 'bg-success'}`}>
+                    Con errores: {resultado.errores.length}
+                  </span>
+                </div>
+                {resultado.errores.length > 0 ? (
+                  <div className="alert alert-danger border-0 mb-0">
+                    <div className="fw-semibold mb-2">
+                      <i className="bi bi-x-octagon me-2"></i>
+                      Corrija estas líneas y vuelva a verificar. No se importó nada.
+                    </div>
+                    <div className="table-responsive">
+                      <table className="table table-sm bg-white mb-0 align-middle">
+                        <thead className="table-light">
+                          <tr>
+                            <th>Fila</th><th>Comprob</th><th>Núm</th><th>Item</th>
+                            <th>Cuenta</th><th>Observación</th><th>Motivo</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {resultado.errores.map((e, i) => {
+                            const l = lineasSalida[(Number(e.fila) || 0) - 1] || {};
+                            return (
+                              <tr key={i}>
+                                <td className="small">{e.fila}</td>
+                                <td className="small"><code>{l.cod_comprob || e.referencia}</code></td>
+                                <td className="small text-end">{l.num_comprob ?? ''}</td>
+                                <td className="small text-end">{l.item_comprob ?? ''}</td>
+                                <td className="small"><code>{l.cuenta || ''}</code></td>
+                                <td className="small">{l.observacion || ''}</td>
+                                <td className="small text-danger">{e.error}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : verificado ? (
+                  <div className="alert alert-success border-0 mb-0">
+                    <i className="bi bi-check2-circle me-2"></i>
+                    Verificación correcta. Ya puede importar a MoviCont.
+                  </div>
+                ) : !resultado.simulado ? (
+                  <div className="alert alert-success border-0 mb-0">
+                    <i className="bi bi-check2-circle me-2"></i>
+                    Importación completada: {resultado.creados} creado(s), {resultado.actualizados} actualizado(s), {resultado.omitidos} omitido(s).
+                  </div>
+                ) : null}
+              </div>
+            )}
+
             <div className="d-flex gap-2 mt-3 justify-content-end">
               <button className="btn btn-outline-secondary" onClick={() => setPaso(2)}>
                 <i className="bi bi-arrow-left me-1"></i>Volver
@@ -1632,7 +1766,15 @@ export default function ImportadorBancario() {
               <button className="btn btn-outline-primary" onClick={descargarCSV} disabled={!lineasSalida.length}>
                 <i className="bi bi-download me-1"></i>Descargar CSV
               </button>
-              <button className="btn btn-success px-4" onClick={importar} disabled={cargando || !lineasSalida.length}>
+              <button className="btn btn-outline-success" onClick={verificar}
+                disabled={verificando || cargando || !lineasSalida.length}>
+                {verificando
+                  ? <><span className="spinner-border spinner-border-sm me-1"></span>Verificando...</>
+                  : <><i className="bi bi-shield-check me-1"></i>Verificar</>}
+              </button>
+              <button className="btn btn-success px-4" onClick={importar}
+                disabled={cargando || verificando || !verificado || !lineasSalida.length}
+                title={verificado ? '' : 'Verifique la salida antes de importar'}>
                 {cargando ? <><span className="spinner-border spinner-border-sm me-1"></span>Importando...</>
                   : <><i className="bi bi-upload me-1"></i>Importar a MoviCont</>}
               </button>
