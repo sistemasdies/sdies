@@ -112,11 +112,12 @@ class BorradorImportacionViewSet(HardDeleteMixin, viewsets.ModelViewSet):
             return None, False
 
         with transaction.atomic():
+            # No usar select_related aquí: con FOR UPDATE PostgreSQL no permite
+            # bloquear el lado nulable de un LEFT JOIN (en_curso_por).
             draft = (BorradorImportacion.objects.select_for_update()
                      .filter(cuenta_banco_id=cuenta, periodo=periodo,
                              estado__in=[BorradorImportacion.Estado.BORRADOR,
                                          BorradorImportacion.Estado.EN_CURSO])
-                     .select_related('en_curso_por')
                      .first())
             if draft and draft.en_curso_por_id \
                     and draft.en_curso_por_id != request.user.id \
