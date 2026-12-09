@@ -59,6 +59,8 @@ export default function CorreccionDatosPage() {
     estados: [], congregaciones: [],
   });
   const [preview, setPreview]   = useState(null);
+  const [pagina, setPagina]     = useState(1);
+  const [tamanoPagina, setTamanoPagina] = useState(100);
   const [accion, setAccion]     = useState(null); // 'modificar' | 'eliminar' | null
   const [campo, setCampo]       = useState('');
   const [valor, setValor]       = useState('');
@@ -85,6 +87,7 @@ export default function CorreccionDatosPage() {
     setTabla(t);
     setFiltros(FILTROS_DEFAULT[t]);
     setPreview(null);
+    setPagina(1);
     setAccion(null);
     setCampo('');
     setValor('');
@@ -95,24 +98,42 @@ export default function CorreccionDatosPage() {
   const setFiltro = (k, v) => {
     setFiltros(f => ({ ...f, [k]: v }));
     setPreview(null);
+    setPagina(1);
     setAccion(null);
     setConfirmDelete('');
   };
 
-  const buscar = async () => {
+  const buscar = async (opts = {}) => {
+    const paginaPedida = opts.pagina ?? 1;
+    const tam = opts.tamano ?? tamanoPagina;
+    const limpiar = opts.limpiar ?? true;
     try {
       setCargando(true);
-      const res = await previewCorreccion({ tabla, filtros });
+      const res = await previewCorreccion({ tabla, filtros, pagina: paginaPedida, tamano: tam });
       setPreview(res.data);
-      setAccion(null);
-      setCampo('');
-      setValor('');
-      setConfirmDelete('');
+      setPagina(res.data.pagina);
+      if (limpiar) {
+        setAccion(null);
+        setCampo('');
+        setValor('');
+        setConfirmDelete('');
+      }
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Error al buscar registros');
     } finally {
       setCargando(false);
     }
+  };
+
+  const irPagina = (p) => {
+    if (!preview) return;
+    const destino = Math.min(Math.max(p, 1), preview.total_paginas);
+    if (destino !== preview.pagina) buscar({ pagina: destino, limpiar: false });
+  };
+
+  const cambiarTamano = (n) => {
+    setTamanoPagina(n);
+    buscar({ pagina: 1, tamano: n, limpiar: false });
   };
 
   const campoDef = useMemo(
@@ -614,7 +635,7 @@ export default function CorreccionDatosPage() {
             )}
 
             <div className="mt-3">
-              <button className="btn btn-success btn-sm" onClick={buscar} disabled={cargando}>
+              <button className="btn btn-success btn-sm" onClick={() => buscar()} disabled={cargando}>
                 {cargando
                   ? <><span className="spinner-border spinner-border-sm me-2"></span>Buscando...</>
                   : <><i className="bi bi-search me-2"></i>Buscar</>}
@@ -635,15 +656,15 @@ export default function CorreccionDatosPage() {
                 </div>
               ) : (
                 <>
-                  <div className="d-flex align-items-center gap-3 mb-2">
+                  <div className="d-flex align-items-center gap-3 mb-2 flex-wrap">
                     <span className="badge bg-primary fs-6">{preview.total} registro(s)</span>
-                    {preview.total > preview.muestra.length && (
-                      <span className="text-muted small">
-                        Mostrando los primeros {preview.muestra.length}.
-                      </span>
-                    )}
+                    <span className="text-muted small">
+                      {preview.total === 0
+                        ? 'Sin registros'
+                        : `Mostrando ${((preview.pagina - 1) * preview.tamano) + 1}–${Math.min(preview.pagina * preview.tamano, preview.total)} de ${preview.total}`}
+                    </span>
                   </div>
-                  <div className="table-responsive mb-3" style={{ maxHeight: 320, overflow: 'auto' }}>
+                  <div className="table-responsive mb-2" style={{ maxHeight: 480, overflow: 'auto' }}>
                     <table className="table table-sm table-hover align-middle mb-0">
                       <thead className="table-light sticky-top">
                         <tr>
@@ -653,17 +674,64 @@ export default function CorreccionDatosPage() {
                       <tbody>
                         {preview.muestra.map((fila, i) => (
                           <tr key={i}>
-                            {preview.columnas.map(c => (
-                              <td key={c.key} className="small text-nowrap" style={{ maxWidth: 220 }}>
-                                <span className="d-inline-block text-truncate" style={{ maxWidth: 210 }}>
-                                  {cellValor(c, fila)}
-                                </span>
-                              </td>
-                            ))}
+                            {preview.columnas.map(c => {
+                              const texto = cellValor(c, fila);
+                              // La observación es el dato clave para decidir: se
+                              // muestra completa (varias líneas) en lugar de cortarla.
+                              if (c.key === 'observacion') {
+                                return (
+                                  <td key={c.key} className="small" title={texto}
+                                    style={{ minWidth: 240, maxWidth: 380, whiteSpace: 'normal', wordBreak: 'break-word', verticalAlign: 'top' }}>
+                                    {texto}
+                                  </td>
+                                );
+                              }
+                              return (
+                                <td key={c.key} className="small text-nowrap" style={{ maxWidth: 220 }}>
+                                  <span className="d-inline-block text-truncate" style={{ maxWidth: 210 }} title={texto}>
+                                    {texto}
+                                  </span>
+                                </td>
+                              );
+                            })}
                           </tr>
                         ))}
                       </tbody>
                     </table>
+                  </div>
+
+                  <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                    <div className="d-flex align-items-center gap-2">
+                      <span className="text-muted small">Filas por página</span>
+                      <select className="form-select form-select-sm" style={{ width: 'auto' }}
+                        value={preview.tamano} disabled={cargando}
+                        onChange={e => cambiarTamano(Number(e.target.value))}>
+                        {[50, 100, 200, 500].map(n => <option key={n} value={n}>{n}</option>)}
+                      </select>
+                    </div>
+                    <nav aria-label="Paginación de la vista previa">
+                      <ul className="pagination pagination-sm mb-0">
+                        <li className={`page-item ${preview.pagina <= 1 || cargando ? 'disabled' : ''}`}>
+                          <button type="button" className="page-link" title="Primera"
+                            onClick={() => irPagina(1)}>&laquo;</button>
+                        </li>
+                        <li className={`page-item ${preview.pagina <= 1 || cargando ? 'disabled' : ''}`}>
+                          <button type="button" className="page-link"
+                            onClick={() => irPagina(preview.pagina - 1)}>Anterior</button>
+                        </li>
+                        <li className="page-item disabled">
+                          <span className="page-link">Página {preview.pagina} de {preview.total_paginas}</span>
+                        </li>
+                        <li className={`page-item ${preview.pagina >= preview.total_paginas || cargando ? 'disabled' : ''}`}>
+                          <button type="button" className="page-link"
+                            onClick={() => irPagina(preview.pagina + 1)}>Siguiente</button>
+                        </li>
+                        <li className={`page-item ${preview.pagina >= preview.total_paginas || cargando ? 'disabled' : ''}`}>
+                          <button type="button" className="page-link" title="Última"
+                            onClick={() => irPagina(preview.total_paginas)}>&raquo;</button>
+                        </li>
+                      </ul>
+                    </nav>
                   </div>
 
                   <div className="d-flex flex-wrap gap-2">

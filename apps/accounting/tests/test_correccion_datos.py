@@ -83,6 +83,34 @@ class PreviewTest(CorreccionDatosBase):
                                                    'fecha_hasta': '2025-12-31'}}, format='json')
         self.assertEqual(r.data['total'], 2)
 
+    def test_preview_pagina_los_registros(self):
+        for i in range(4, 12):
+            MoviCont.objects.create(
+                cod_comprob=self.comprobante, num_comprob=i, item_comprob=1,
+                fecha=datetime.date(2025, 6, 1), cuenta=self.cuenta,
+                observacion=f'Registro {i}', centro_costo=self.centro,
+                vr_debitos=1, vr_creditos=0)
+        r = self.client.post(PREVIEW, {'tabla': 'movicont', 'filtros': {},
+                                       'pagina': 2, 'tamano': 5}, format='json')
+        self.assertEqual(r.data['total'], 11)
+        self.assertEqual(r.data['pagina'], 2)
+        self.assertEqual(r.data['tamano'], 5)
+        self.assertEqual(r.data['total_paginas'], 3)
+        self.assertEqual(len(r.data['muestra']), 5)
+
+    def test_preview_pagina_fuera_de_rango_se_ajusta(self):
+        r = self.client.post(PREVIEW, {'tabla': 'movicont', 'filtros': {},
+                                       'pagina': 99, 'tamano': 2}, format='json')
+        self.assertEqual(r.data['pagina'], 2)
+        self.assertEqual(r.data['total_paginas'], 2)
+        self.assertEqual(len(r.data['muestra']), 1)
+
+    def test_preview_limita_el_tamano_de_pagina(self):
+        r = self.client.post(PREVIEW, {'tabla': 'movicont', 'filtros': {},
+                                       'tamano': 99999}, format='json')
+        self.assertEqual(r.data['tamano'], 500)
+        self.assertEqual(len(r.data['muestra']), 3)
+
 
 class AplicarTest(CorreccionDatosBase):
 

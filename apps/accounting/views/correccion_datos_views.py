@@ -27,7 +27,10 @@ from apps.congregacion.models import Congregacion
 from apps.users.services.scopes import user_scope, fecha_cierre_usuario, validar_fecha_cierre
 
 MODULE = 'correccion_datos'
-MAX_MUESTRA = 30
+# La vista previa se pagina desde el servidor para poder revisar todos los
+# registros sin cargarlos de golpe (el total puede ser muy grande).
+TAMANO_PAGINA_DEFAULT = 100
+TAMANO_PAGINA_MAX = 500
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -678,7 +681,7 @@ class BorradoDuroView(_BaseCorreccion):
 # ── Vistas ───────────────────────────────────────────────────────────────────
 
 class PreviewView(_BaseCorreccion):
-    """POST { tabla, filtros } → total, muestra y definición de campos editables."""
+    """POST { tabla, filtros, pagina, tamano } → total, página de muestra y campos editables."""
 
     def post(self, request):
         tabla = request.data.get('tabla')
@@ -686,12 +689,22 @@ class PreviewView(_BaseCorreccion):
             return Response({'detail': 'Tabla no válida.'}, status=status.HTTP_400_BAD_REQUEST)
 
         filtros = request.data.get('filtros') or {}
+        pagina = max(_to_int(request.data.get('pagina')) or 1, 1)
+        tamano = _to_int(request.data.get('tamano')) or TAMANO_PAGINA_DEFAULT
+        tamano = min(max(tamano, 1), TAMANO_PAGINA_MAX)
+
         qs = TABLAS[tabla]['qs'](filtros, request.user)
         total = qs.count()
-        muestra = [SERIALIZADORES[tabla](r) for r in qs[:MAX_MUESTRA]]
+        total_paginas = max((total + tamano - 1) // tamano, 1)
+        pagina = min(pagina, total_paginas)
+        inicio = (pagina - 1) * tamano
+        muestra = [SERIALIZADORES[tabla](r) for r in qs[inicio:inicio + tamano]]
         return Response({
             'tabla': tabla,
             'total': total,
+            'pagina': pagina,
+            'tamano': tamano,
+            'total_paginas': total_paginas,
             'columnas': COLUMNAS_MUESTRA[tabla],
             'campos_editables': CAMPOS_EDITABLES[tabla],
             'muestra': muestra,
