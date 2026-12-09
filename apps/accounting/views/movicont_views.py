@@ -57,6 +57,187 @@ def _numero(p, key):
         return None
 
 
+def importar_registros(user, registros, modo, simular=False):
+    """Importa líneas de MoviCont y devuelve el resumen.
+
+    Reutilizable por la importación de extractos bancarios, que asigna el
+    número de comprobante en el momento de exportar.
+    """
+    comprobantes = {c.codigo: c for c in Comprobante.objects.filter(deleted=False)}
+    cuentas      = {c.codigo: c for c in Cuenta.objects.filter(deleted=False)}
+    terceros     = {t.cedula: t for t in Tercero.objects.filter(deleted=False)}
+    centros      = {c.codigo: c for c in CentroCosto.objects.filter(deleted=False)}
+
+    scope = user_scope(user)
+
+    # Existentes incluyendo soft-deleted (para respetar la clave única)
+    claves  = set()
+    for r in registros:
+        try:
+            claves.add((str(r.get('cod_comprob', '')).strip(),
+                        int(r.get('num_comprob')), int(r.get('item_comprob'))))
+        except (TypeError, ValueError):
+            continue
+    existentes = {}
+    if claves:
+        for m in MoviCont.all_objects.all():
+            k = (str(m.cod_comprob_id), m.num_comprob, m.item_comprob)
+            if k in claves:
+                existentes[k] = m
+
+    creados = actualizados = omitidos = 0
+    errores = []
+
+    def ref(dato, cod=None, num=None):
+        return f"{cod if cod is not None else dato.get('cod_comprob', '')}-{num if num is not None else dato.get('num_comprob', '')}"
+
+    for i, dato in enumerate(registros, start=1):
+        errs = []
+        try:
+            num  = int(dato.get('num_comprob'))  if str(dato.get('num_comprob') or '').strip() else 0
+            item = int(dato.get('item_comprob')) if str(dato.get('item_comprob') or '').strip() else 0
+        except (TypeError, ValueError):
+            errs.append('num_comprob e item_comprob deben ser números')
+        cod = str(dato.get('cod_comprob', '')).strip()
+        if not cod:
+            errs.append('Falta cod_comprob')
+
+        if errs:
+            errores.append({'fila': i, 'referencia': ref(dato), 'error': ' | '.join(errs)})
+            continue
+
+        comprobante = comprobantes.get(cod)
+        if not comprobante:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Comprobante '{cod}' no existe"})
+            continue
+        if scope['comprobantes'] is not None and cod not in scope['comprobantes']:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Comprobante '{cod}' no está permitido para su rol"})
+            continue
+        if not comprobante.activo:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Comprobante '{cod}' está inactivo"})
+            continue
+
+        cuenta_cod = str(dato.get('cuenta', '')).strip()
+        cuenta = cuentas.get(cuenta_cod)
+        if not cuenta:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Cuenta '{cuenta_cod}' no existe"})
+            continue
+        if scope['cuentas'] is not None and cuenta_cod not in scope['cuentas']:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Cuenta '{cuenta_cod}' no está permitida para su rol"})
+            continue
+        if not (cuenta.es_detalle and cuenta.is_active):
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Cuenta '{cuenta_cod}' no es de detalle o está inactiva"})
+            continue
+
+        fecha = _parsear_fecha(dato.get('fecha'))
+        if dato.get('fecha') and not fecha:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Fecha inválida: {dato.get('fecha')}"})
+            continue
+
+        cedula = str(dato.get('cedula', '') or '').strip()
+        tercero = terceros.get(cedula) if cedula else None
+        if cedula and not tercero:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Tercero '{cedula}' no existe"})
+            continue
+
+        cc_cod = str(dato.get('centro_costo', '') or '').strip()
+        cc_obj = centros.get(cc_cod) if cc_cod else None
+        if cc_cod and not cc_obj:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Centro de costo '{cc_cod}' no existe"})
+            continue
+        if scope['centros_costo'] is not None and (not cc_obj or cc_cod not in scope['centros_costo']):
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': f"Centro de costo '{cc_cod or '(vacío)'}' no está permitido para su rol"})
+            continue
+
+        try:
+            deb = Decimal(str(dato.get('vr_debitos', 0) or 0))
+            cre = Decimal(str(dato.get('vr_creditos', 0) or 0))
+        except (InvalidOperation, TypeError, ValueError):
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': 'vr_debitos y vr_creditos deben ser numéricos'})
+            continue
+
+        doc_ref     = str(dato.get('doc_ref', '') or '').strip()
+        observacion = str(dato.get('observacion', '') or '').strip()
+        doc_soporte = str(dato.get('doc_soporte', '') or '').strip()
+        if len(doc_ref) > 14 or len(doc_soporte) > 15 or len(observacion) > 200:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': 'doc_ref (14), doc_soporte (15) u observación (200) exceden el máximo'})
+            continue
+
+        clave      = (cod, num, item)
+        existente  = existentes.get(clave)
+        if existente and modo == 'solo_nuevos':
+            omitidos += 1
+            continue
+        if not existente and modo == 'reemplazar':
+            omitidos += 1
+            continue
+
+        if existente:
+            err_cierre = validar_fecha_cierre(
+                user, existente.fecha, accion='modificar movimientos')
+        else:
+            err_cierre = validar_fecha_cierre(
+                user, fecha, accion='adicionar movimientos')
+        if err_cierre:
+            errores.append({'fila': i, 'referencia': ref(dato, cod, num),
+                            'error': err_cierre})
+            continue
+
+        if existente:
+            # En actualización solo se sobrescriben campos provistos (no vacíos)
+            if not doc_ref:     doc_ref     = existente.doc_ref
+            if not observacion: observacion = existente.observacion
+            if not doc_soporte: doc_soporte = existente.doc_soporte
+            if fecha is None:   fecha       = existente.fecha
+        else:
+            # Registro nuevo: los campos faltantes se autocompletan
+            if not doc_ref:     doc_ref     = '.'
+            if not observacion: observacion = '.'
+            if not doc_soporte: doc_soporte = '.'
+            if fecha is None:   fecha       = date(1900, 1, 1)
+
+        kwargs = dict(
+            cod_comprob=comprobante, num_comprob=num, item_comprob=item,
+            fecha=fecha, cuenta=cuenta, doc_ref=doc_ref,
+            observacion=observacion, cedula=tercero, centro_costo=cc_obj,
+            doc_soporte=doc_soporte, vr_debitos=deb, vr_creditos=cre,
+        )
+        if existente:
+            for k, v in kwargs.items():
+                setattr(existente, k, v)
+            existente.deleted = False
+            existente.deleted_at = None
+            existente.deleted_by = None
+            existente.updated_by = user
+            if not simular:
+                existente.save()
+            actualizados += 1
+        else:
+            if not simular:
+                MoviCont.objects.create(created_by=user, **kwargs)
+            creados += 1
+
+    return {
+        'creados':     creados,
+        'actualizados': actualizados,
+        'omitidos':    omitidos,
+        'errores':     errores,
+        'simulado':    simular,
+    }
+
+
 class MoviContViewSet(viewsets.GenericViewSet):
     module             = 'asientos'
     permission_classes = [IsAuthenticated]
@@ -576,177 +757,4 @@ class MoviContViewSet(viewsets.GenericViewSet):
         if not isinstance(registros, list) or not registros:
             return Response({'detail': 'No se recibieron registros.'},
                             status=status.HTTP_400_BAD_REQUEST)
-
-        comprobantes = {c.codigo: c for c in Comprobante.objects.filter(deleted=False)}
-        cuentas      = {c.codigo: c for c in Cuenta.objects.filter(deleted=False)}
-        terceros     = {t.cedula: t for t in Tercero.objects.filter(deleted=False)}
-        centros      = {c.codigo: c for c in CentroCosto.objects.filter(deleted=False)}
-
-        scope = user_scope(request.user)
-
-        # Existentes incluyendo soft-deleted (para respetar la clave única)
-        claves  = set()
-        for r in registros:
-            try:
-                claves.add((str(r.get('cod_comprob', '')).strip(),
-                            int(r.get('num_comprob')), int(r.get('item_comprob'))))
-            except (TypeError, ValueError):
-                continue
-        existentes = {}
-        if claves:
-            for m in MoviCont.all_objects.all():
-                k = (str(m.cod_comprob_id), m.num_comprob, m.item_comprob)
-                if k in claves:
-                    existentes[k] = m
-
-        creados = actualizados = omitidos = 0
-        errores = []
-
-        def ref(dato, cod=None, num=None):
-            return f"{cod if cod is not None else dato.get('cod_comprob', '')}-{num if num is not None else dato.get('num_comprob', '')}"
-
-        for i, dato in enumerate(registros, start=1):
-            errs = []
-            try:
-                num  = int(dato.get('num_comprob'))  if str(dato.get('num_comprob') or '').strip() else 0
-                item = int(dato.get('item_comprob')) if str(dato.get('item_comprob') or '').strip() else 0
-            except (TypeError, ValueError):
-                errs.append('num_comprob e item_comprob deben ser números')
-            cod = str(dato.get('cod_comprob', '')).strip()
-            if not cod:
-                errs.append('Falta cod_comprob')
-
-            if errs:
-                errores.append({'fila': i, 'referencia': ref(dato), 'error': ' | '.join(errs)})
-                continue
-
-            comprobante = comprobantes.get(cod)
-            if not comprobante:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Comprobante '{cod}' no existe"})
-                continue
-            if scope['comprobantes'] is not None and cod not in scope['comprobantes']:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Comprobante '{cod}' no está permitido para su rol"})
-                continue
-            if not comprobante.activo:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Comprobante '{cod}' está inactivo"})
-                continue
-
-            cuenta_cod = str(dato.get('cuenta', '')).strip()
-            cuenta = cuentas.get(cuenta_cod)
-            if not cuenta:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Cuenta '{cuenta_cod}' no existe"})
-                continue
-            if scope['cuentas'] is not None and cuenta_cod not in scope['cuentas']:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Cuenta '{cuenta_cod}' no está permitida para su rol"})
-                continue
-            if not (cuenta.es_detalle and cuenta.is_active):
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Cuenta '{cuenta_cod}' no es de detalle o está inactiva"})
-                continue
-
-            fecha = _parsear_fecha(dato.get('fecha'))
-            if dato.get('fecha') and not fecha:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Fecha inválida: {dato.get('fecha')}"})
-                continue
-
-            cedula = str(dato.get('cedula', '') or '').strip()
-            tercero = terceros.get(cedula) if cedula else None
-            if cedula and not tercero:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Tercero '{cedula}' no existe"})
-                continue
-
-            cc_cod = str(dato.get('centro_costo', '') or '').strip()
-            cc_obj = centros.get(cc_cod) if cc_cod else None
-            if cc_cod and not cc_obj:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Centro de costo '{cc_cod}' no existe"})
-                continue
-            if scope['centros_costo'] is not None and (not cc_obj or cc_cod not in scope['centros_costo']):
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': f"Centro de costo '{cc_cod or '(vacío)'}' no está permitido para su rol"})
-                continue
-
-            try:
-                deb = Decimal(str(dato.get('vr_debitos', 0) or 0))
-                cre = Decimal(str(dato.get('vr_creditos', 0) or 0))
-            except (InvalidOperation, TypeError, ValueError):
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': 'vr_debitos y vr_creditos deben ser numéricos'})
-                continue
-
-            doc_ref     = str(dato.get('doc_ref', '') or '').strip()
-            observacion = str(dato.get('observacion', '') or '').strip()
-            doc_soporte = str(dato.get('doc_soporte', '') or '').strip()
-            if len(doc_ref) > 14 or len(doc_soporte) > 15 or len(observacion) > 200:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': 'doc_ref (14), doc_soporte (15) u observación (200) exceden el máximo'})
-                continue
-
-            clave      = (cod, num, item)
-            existente  = existentes.get(clave)
-            if existente and modo == 'solo_nuevos':
-                omitidos += 1
-                continue
-            if not existente and modo == 'reemplazar':
-                omitidos += 1
-                continue
-
-            if existente:
-                err_cierre = validar_fecha_cierre(
-                    request.user, existente.fecha, accion='modificar movimientos')
-            else:
-                err_cierre = validar_fecha_cierre(
-                    request.user, fecha, accion='adicionar movimientos')
-            if err_cierre:
-                errores.append({'fila': i, 'referencia': ref(dato, cod, num),
-                                'error': err_cierre})
-                continue
-
-            if existente:
-                # En actualización solo se sobrescriben campos provistos (no vacíos)
-                if not doc_ref:     doc_ref     = existente.doc_ref
-                if not observacion: observacion = existente.observacion
-                if not doc_soporte: doc_soporte = existente.doc_soporte
-                if fecha is None:   fecha       = existente.fecha
-            else:
-                # Registro nuevo: los campos faltantes se autocompletan
-                if not doc_ref:     doc_ref     = '.'
-                if not observacion: observacion = '.'
-                if not doc_soporte: doc_soporte = '.'
-                if fecha is None:   fecha       = date(1900, 1, 1)
-
-            kwargs = dict(
-                cod_comprob=comprobante, num_comprob=num, item_comprob=item,
-                fecha=fecha, cuenta=cuenta, doc_ref=doc_ref,
-                observacion=observacion, cedula=tercero, centro_costo=cc_obj,
-                doc_soporte=doc_soporte, vr_debitos=deb, vr_creditos=cre,
-            )
-            if existente:
-                for k, v in kwargs.items():
-                    setattr(existente, k, v)
-                existente.deleted = False
-                existente.deleted_at = None
-                existente.deleted_by = None
-                existente.updated_by = request.user
-                if not simular:
-                    existente.save()
-                actualizados += 1
-            else:
-                if not simular:
-                    MoviCont.objects.create(created_by=request.user, **kwargs)
-                creados += 1
-
-        return Response({
-            'creados':     creados,
-            'actualizados': actualizados,
-            'omitidos':    omitidos,
-            'errores':     errores,
-            'simulado':    simular,
-        })
+        return Response(importar_registros(request.user, registros, modo, simular))

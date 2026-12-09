@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
-import { importarMovimientos } from '../../api/asientos';
 import {
   analizarExtracto, getReglas,
   createRegla, updateRegla, deleteRegla, createCuentaContraparte,
+  getBorradores, guardarBorrador, bloquearBorrador, deleteBorrador, exportarBorrador,
 } from '../../api/banking';
 import { getCuentas } from '../../api/cuentas';
 import { getComprobantes, getSiguienteNumero } from '../../api/comprobantes';
@@ -42,6 +42,21 @@ const parsearFecha = (valor) => {
   m = t.match(/^(\d{1,2})-(\d{1,2})-(\d{4})/);
   if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   return '';
+};
+
+// El periodo del borrador es el año-mes de la fecha MENOR de todo el extracto
+// (aunque el archivo traiga varios meses).
+const detectarPeriodo = (rows, mapeo) => {
+  const idx = mapeo?.fecha;
+  let menor = '';
+  (rows || []).forEach(v => {
+    const raw = Array.isArray(v)
+      ? (idx != null && idx >= 0 ? v[idx] : '')
+      : (v && v.fecha);
+    const f = parsearFecha(raw);
+    if (f && (!menor || f < menor)) menor = f;
+  });
+  return menor ? menor.slice(0, 7) : '';
 };
 
 const parseMoney = (valor) => {
@@ -358,26 +373,6 @@ const MontoEditable = ({ valor, tipo, onCommit, disabled }) => {
   );
 };
 
-// ── Borrador local (resumir una importación larga) ─────────────────────────
-// Se guarda en localStorage del navegador para poder cerrar la pestaña y
-// retomar más tarde sin perder el avance del wizard.
-const DRAFT_KEY = 'sdies_importador_bancario_borrador_v1';
-
-const leerBorrador = () => {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    if (!raw) return null;
-    const b = JSON.parse(raw);
-    return (b && typeof b === 'object') ? b : null;
-  } catch {
-    return null;
-  }
-};
-
-const borrarBorrador = () => {
-  try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignorar */ }
-};
-
 export default function ImportadorBancario() {
   const [paso, setPaso] = useState(1);
   const [cargando, setCargando] = useState(false);
@@ -440,12 +435,16 @@ export default function ImportadorBancario() {
     setFiltroGestion('todos');
   };
 
-  // Borrador local (guardado/restaurado automáticamente)
+  // Borrador persistido en la base de datos (cuenta del banco + periodo)
+  const [borradorId, setBorradorId] = useState(null);
   const [borradorListo, setBorradorListo] = useState(false);
   const [guardadoEn, setGuardadoEn] = useState(null);
-  const borradorRestaurado = useRef(false);
+  const [periodo, setPeriodo] = useState('');
+  const [borradoresPendientes, setBorradoresPendientes] = useState([]);
+  const [mostrarBorradores, setMostrarBorradores] = useState(false);
+  const [bloqueadoPor, setBloqueadoPor] = useState('');
   const borradorFinalizado = useRef(false);
-  const avisoCuota = useRef(false);
+  const avisoBloqueo = useRef(false);
 
   const fileRef = useRef(null);
   const catalogoCargado = useRef(false);
@@ -470,17 +469,16 @@ export default function ImportadorBancario() {
   useEffect(() => { cargarCatalogos(); }, []);
 
   // Siguiente número de comprobante (último + 1) al seleccionar el comprobante.
+  // El número definitivo lo asigna el servidor al exportar; este solo identifica
+  // cada movimiento dentro del borrador.
   useEffect(() => {
     if (!comprobante) { setNumInicial(null); return; }
-    // Al restaurar un borrador se conserva el número que ya traía.
-    if (borradorRestaurado.current) { borradorRestaurado.current = false; return; }
     getSiguienteNumero(comprobante)
       .then(r => setNumInicial(r.data.siguiente || 1))
       .catch(() => setNumInicial(null));
   }, [comprobante]);
 
   // Rehidratar parámetros guardados (cuenta del banco y comprobante).
-  // No pisa lo que ya venga restaurado de un borrador.
   useEffect(() => {
     if (!prefsListo || !prefs) return;
     const g = prefs['importador_bancario'];
@@ -498,75 +496,119 @@ export default function ImportadorBancario() {
     return () => clearTimeout(t);
   }, [cuentaBanco, comprobante, prefsListo]);
 
-  // ── Borrador: restaurar al abrir el importador ───────────────────────────
-  useEffect(() => {
-    const b = leerBorrador();
-    if (b) {
-      const tieneTrabajo = (b.filas && b.filas.length) || (b.paso && b.paso > 1);
-      if (tieneTrabajo) {
-        setPaso(b.paso || 1);
-        setCuentaBanco(b.cuentaBanco || '');
-        setComprobante(b.comprobante || '');
-        setNumInicial(b.numInicial ?? null);
-        setHeaders(b.headers || []);
-        setFilas((b.filas || []).map((f, i) => ({
-          ...f,
-          grupo: f.grupo || `g${i}`,
-          grupoTotal: f.grupoTotal != null ? f.grupoTotal : f.monto,
-        })));
-        setMapeo(b.mapeo || {});
-        setNombresExtra(b.nombresExtra || []);
-        setSeleccion(b.seleccion || []);
-        if (b.orden) setOrden(b.orden);
-        if (b.comprobante) borradorRestaurado.current = true;
-        if (b.guardadoEn) setGuardadoEn(b.guardadoEn);
-        toast.success(`Borrador restaurado: ${(b.filas || []).length} movimiento(s)`);
-      }
-    }
-    setBorradorListo(true);
-  }, []);
-
-  // ── Borrador: guardado automático ────────────────────────────────────────
+  // ── Borrador: estado serializable que se guarda en la base de datos ───────
   const estadoBorrador = useMemo(() => ({
-    paso, cuentaBanco, comprobante, numInicial, headers, filas, mapeo, nombresExtra,
+    paso, comprobante, numInicial, headers, filas, mapeo, nombresExtra,
     seleccion, orden,
-  }), [paso, cuentaBanco, comprobante, numInicial, headers, filas, mapeo,
+  }), [paso, comprobante, numInicial, headers, filas, mapeo,
        nombresExtra, seleccion, orden]);
 
+  // Aplica un borrador recibido del servidor al estado del wizard.
+  const aplicarBorrador = (b) => {
+    const datos = b.datos || {};
+    borradorFinalizado.current = false;
+    setBorradorId(b.id || null);
+    setCuentaBanco(b.cuenta_banco || '');
+    setPeriodo(b.periodo || '');
+    setPaso(datos.paso || 1);
+    setComprobante(datos.comprobante || '');
+    setNumInicial(datos.numInicial ?? null);
+    setHeaders(datos.headers || []);
+    setFilas((datos.filas || []).map((f, i) => ({
+      ...f,
+      grupo: f.grupo || `g${i}`,
+      grupoTotal: f.grupoTotal != null ? f.grupoTotal : f.monto,
+    })));
+    setMapeo(datos.mapeo || {});
+    setNombresExtra(datos.nombresExtra || []);
+    setSeleccion(datos.seleccion || []);
+    if (datos.orden) setOrden(datos.orden);
+    setBloqueadoPor('');
+    setGuardadoEn(b.updated_at ? Date.parse(b.updated_at) : Date.now());
+  };
+
+  const reanudarBorrador = async (draft) => {
+    try {
+      const r = await bloquearBorrador({
+        cuenta_banco: draft.cuenta_banco, periodo: draft.periodo,
+      });
+      aplicarBorrador(r.data);
+      setMostrarBorradores(false);
+      setBorradoresPendientes(x => x.filter(d => d.id !== draft.id));
+      toast.success(`Borrador reanudado: ${draft.periodo}`);
+    } catch (err) {
+      const data = err.response?.data;
+      const por = data?.bloqueado_por;
+      toast.error(por
+        ? `El extracto ya está en curso por ${por}.`
+        : (data?.detail || 'No se pudo reanudar el borrador'));
+    }
+  };
+
+  const eliminarBorradorPendiente = async (draft) => {
+    if (!window.confirm(`¿Eliminar definitivamente el borrador ${draft.periodo} de la cuenta ${draft.cuenta_banco}?`)) return;
+    try {
+      await deleteBorrador(draft.id);
+      setBorradoresPendientes(x => {
+        const resto = x.filter(d => d.id !== draft.id);
+        if (!resto.length) setMostrarBorradores(false);
+        return resto;
+      });
+      if (borradorId === draft.id) {
+        borradorFinalizado.current = true;
+        setBorradorId(null);
+        setGuardadoEn(null);
+      }
+      toast.success('Borrador eliminado');
+    } catch {
+      toast.error('No se pudo eliminar el borrador');
+    }
+  };
+
+  // ── Borrador: cargar los activos al abrir el importador ──────────────────
+  useEffect(() => {
+    let activo = true;
+    getBorradores({ estado: 'activos', page_size: 100 })
+      .then(r => {
+        if (!activo) return;
+        const lista = r.data.results || r.data || [];
+        if (lista.length) {
+          setBorradoresPendientes(lista);
+          setMostrarBorradores(true);
+        }
+      })
+      .catch(() => { /* sin borradores o sin conexión */ })
+      .finally(() => { if (activo) setBorradorListo(true); });
+    return () => { activo = false; };
+  }, []);
+
+  // ── Borrador: autosave en la base de datos (con debounce) ────────────────
   useEffect(() => {
     if (!borradorListo || borradorFinalizado.current) return;
+    if (!cuentaBanco || !periodo) return;
     if (!filas.length && paso === 1) return;
+    if (bloqueadoPor) return;
     const t = setTimeout(() => {
-      try {
-        localStorage.setItem(DRAFT_KEY,
-          JSON.stringify({ ...estadoBorrador, version: 1, guardadoEn: Date.now() }));
-        setGuardadoEn(Date.now());
-      } catch {
-        if (!avisoCuota.current) {
-          avisoCuota.current = true;
-          toast.error('No se pudo guardar el borrador: los datos son demasiado grandes.');
-        }
-      }
+      guardarBorrador({ cuenta_banco: cuentaBanco, periodo, datos: estadoBorrador })
+        .then(r => {
+          setBorradorId(r.data.id);
+          setGuardadoEn(Date.now());
+        })
+        .catch(err => {
+          if (err.response?.status === 409) {
+            const por = err.response.data?.bloqueado_por || 'otro usuario';
+            setBloqueadoPor(por);
+            if (!avisoBloqueo.current) {
+              avisoBloqueo.current = true;
+              toast.error(`El extracto ya está en curso por ${por}.`);
+            }
+          } else {
+            toast.error('No se pudo guardar el borrador en la base de datos.');
+          }
+        });
     }, 700);
     return () => clearTimeout(t);
-  }, [estadoBorrador, borradorListo]);
-
-  // Guardado inmediato al cerrar/refrescar la pestaña (por si no dio el debounce).
-  const estadoBorradorRef = useRef(estadoBorrador);
-  useEffect(() => { estadoBorradorRef.current = estadoBorrador; }, [estadoBorrador]);
-  useEffect(() => {
-    const guardarAhora = () => {
-      const e = estadoBorradorRef.current;
-      if (borradorFinalizado.current) return;
-      if (!e.filas.length && e.paso === 1) return;
-      try {
-        localStorage.setItem(DRAFT_KEY,
-          JSON.stringify({ ...e, version: 1, guardadoEn: Date.now() }));
-      } catch { /* sin espacio: se ignora al cerrar */ }
-    };
-    window.addEventListener('beforeunload', guardarAhora);
-    return () => window.removeEventListener('beforeunload', guardarAhora);
-  }, []);
+  }, [estadoBorrador, borradorListo, cuentaBanco, periodo, bloqueadoPor]);
 
 
   const parsearCSV = (texto) => {
@@ -611,6 +653,12 @@ export default function ImportadorBancario() {
     setHeaders(headers);
     setFilas(filas);
     setMapeo(m);
+    setPeriodo(detectarPeriodo(filas, m));
+    // Un archivo nuevo puede pertenecer a otro periodo: el borrador se vuelve
+    // a resolver por (cuenta, periodo) en el siguiente autosave.
+    setBorradorId(null);
+    setGuardadoEn(null);
+    setBloqueadoPor('');
     const usados = new Set(Object.values(m));
     setNombresExtra(headers.filter((h, i) => !usados.has(i) && !COLUMNAS_IGNORAR.includes(norm(h))));
     setPaso(1);
@@ -671,6 +719,8 @@ export default function ImportadorBancario() {
       });
       const res = r.data.filas || [];
       borradorFinalizado.current = false;
+      // El periodo de referencia es el de la fecha menor del extracto.
+      setPeriodo(detectarPeriodo(normalizadas));
       // Cada fila pertenece a un grupo (movimiento original). Al dividir un
       // monto, las partes comparten el mismo grupo.
       setFilas(normalizadas.map((f, i) => ({
@@ -1033,12 +1083,35 @@ export default function ImportadorBancario() {
     a.click();
   };
 
+  // Guarda el estado actual y renueva el bloqueo antes de exportar.
+  const sincronizarBorrador = async () => {
+    const r = await guardarBorrador({
+      cuenta_banco: cuentaBanco, periodo, datos: estadoBorrador,
+    });
+    setBorradorId(r.data.id);
+    setGuardadoEn(Date.now());
+    return r.data;
+  };
+
+  const avisarBloqueo = (err) => {
+    if (err.response?.status === 409) {
+      const por = err.response.data?.bloqueado_por || 'otro usuario';
+      setBloqueadoPor(por);
+      toast.error(`El extracto ya está en curso por ${por}.`);
+      return true;
+    }
+    return false;
+  };
+
   const verificar = async () => {
     if (!lineasSalida.length) { toast.error('No hay líneas para verificar'); return; }
+    if (!cuentaBanco) { toast.error('Seleccione la cuenta contable del banco'); return; }
+    if (!periodo) { toast.error('No se pudo detectar el periodo del extracto'); return; }
     setVerificando(true);
     try {
-      const r = await importarMovimientos({
-        modo: 'solo_nuevos', registros: lineasSalida, simular: true,
+      await sincronizarBorrador();
+      const r = await exportarBorrador({
+        cuenta_banco: cuentaBanco, periodo, registros: lineasSalida, simular: true,
       });
       setResultado(r.data);
       setVerificado(!r.data.errores.length);
@@ -1050,7 +1123,9 @@ export default function ImportadorBancario() {
     } catch (err) {
       setResultado(null);
       setVerificado(false);
-      toast.error(err.response?.data?.detail || 'Error al verificar');
+      if (!avisarBloqueo(err)) {
+        toast.error(err.response?.data?.detail || 'Error al verificar');
+      }
     } finally { setVerificando(false); }
   };
 
@@ -1058,23 +1133,37 @@ export default function ImportadorBancario() {
     guardarAprendizaje();
     if (!comprobante) { toast.error('Seleccione el comprobante'); return; }
     if (!cuentaBanco) { toast.error('Seleccione la cuenta contable del banco'); return; }
+    if (!periodo) { toast.error('No se pudo detectar el periodo del extracto'); return; }
     if (!verificado) { toast.error('Verifique la salida antes de importar'); return; }
     setCargando(true);
     try {
-      const r = await importarMovimientos({ modo: 'solo_nuevos', registros: lineasSalida });
+      await sincronizarBorrador();
+      const r = await exportarBorrador({
+        cuenta_banco: cuentaBanco, periodo, registros: lineasSalida, simular: false,
+      });
       setResultado(r.data);
       setVerificado(false);
       toast.success(`${r.data.creados} creado(s), ${r.data.actualizados} actualizado(s), ${r.data.omitidos} omitido(s)`);
       if (r.data.errores.length) {
-        // Si quedaron errores, se conserva el borrador para reintentar.
         toast.error(`${r.data.errores.length} con error`);
       } else {
+        // El servidor deja el borrador como histórico (importado): no se borra.
         borradorFinalizado.current = true;
-        borrarBorrador();
+        setBorradoresPendientes(x => x.filter(d => d.id !== borradorId));
         setGuardadoEn(null);
+        setBloqueadoPor('');
       }
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Error al importar');
+      const data = err.response?.data;
+      if (avisarBloqueo(err)) {
+        setVerificado(false);
+      } else if (data && Array.isArray(data.errores)) {
+        setResultado(data);
+        setVerificado(false);
+        toast.error(`${data.errores.length} con error`);
+      } else {
+        toast.error(data?.detail || 'Error al importar');
+      }
     } finally { setCargando(false); }
   };
 
@@ -1085,18 +1174,30 @@ export default function ImportadorBancario() {
   };
 
   const reiniciar = () => {
+    if (borradorId) {
+      deleteBorrador(borradorId).catch(() => {});
+      setBorradoresPendientes(x => x.filter(d => d.id !== borradorId));
+    }
+    borradorFinalizado.current = true;
     limpiarTrabajo();
     setCuentaBanco(''); setComprobante('');
-    borrarBorrador();
-    setGuardadoEn(null);
+    setBorradorId(null); setGuardadoEn(null); setPeriodo(''); setBloqueadoPor('');
   };
 
-  const descartarBorrador = () => {
-    if (!window.confirm('¿Descartar el borrador guardado? Se perderán los movimientos y el avance de esta importación.')) return;
-    borrarBorrador();
-    limpiarTrabajo();
-    setGuardadoEn(null);
-    toast.success('Borrador descartado');
+  const descartarBorrador = async () => {
+    if (!window.confirm('¿Eliminar definitivamente el borrador? Se perderán los movimientos y el avance de esta importación.')) return;
+    try {
+      if (borradorId) {
+        await deleteBorrador(borradorId);
+        setBorradoresPendientes(x => x.filter(d => d.id !== borradorId));
+      }
+      borradorFinalizado.current = true;
+      limpiarTrabajo();
+      setBorradorId(null); setGuardadoEn(null); setPeriodo(''); setBloqueadoPor('');
+      toast.success('Borrador eliminado');
+    } catch {
+      toast.error('No se pudo eliminar el borrador');
+    }
   };
 
   const terceroNombre = (ced) => terceros.find(t => t.cedula === ced)?.nombre_completo || '';
@@ -1300,6 +1401,11 @@ export default function ImportadorBancario() {
         <div className="d-flex align-items-center gap-2 flex-grow-1" style={{ minWidth: 0 }}>
           <span className="fw-semibold text-nowrap">
             <i className="bi bi-bank me-2 text-success"></i>Importar Extracto Bancario
+            {periodo && (
+              <span className="badge bg-light text-dark border ms-2 fw-normal" title="Periodo detectado (fecha menor del extracto)">
+                <i className="bi bi-calendar3 me-1"></i>{periodo}
+              </span>
+            )}
             {filas.length > 0 && (
               <span className="text-muted fw-normal ms-2">
                 — {totalMovimientos} movimiento{totalMovimientos !== 1 ? 's' : ''}
@@ -1328,17 +1434,24 @@ export default function ImportadorBancario() {
         <div className="d-flex align-items-center gap-2">
           {guardadoEn && (filas.length > 0 || paso > 1) && (
             <span className="badge bg-success-subtle text-success border border-success-subtle fw-normal"
-              title="El avance se guarda automáticamente en este navegador">
+              title="El avance se guarda automáticamente en la base de datos">
               <i className="bi bi-cloud-check me-1"></i>
-              Borrador guardado {new Date(guardadoEn).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
+              Guardado en la base de datos {new Date(guardadoEn).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
             </span>
           )}
           {(filas.length > 0 || paso > 1) && (
             <button className="btn btn-outline-danger btn-sm" onClick={descartarBorrador}
-              title="Eliminar el borrador y empezar de cero">
+              title="Eliminar definitivamente el borrador y empezar de cero">
               <i className="bi bi-trash me-1"></i>Descartar borrador
             </button>
           )}
+          <button className="btn btn-outline-success btn-sm" onClick={() => setMostrarBorradores(true)}
+            title="Ver importaciones guardadas en la base de datos">
+            <i className="bi bi-folder2-open me-1"></i>Borradores
+            {borradoresPendientes.length > 0 && (
+              <span className="badge bg-success ms-1">{borradoresPendientes.length}</span>
+            )}
+          </button>
           <button className="btn btn-outline-primary btn-sm" onClick={() => setMostrarReglas(true)}
             title="Crear reglas y aplicarlas a los movimientos sin gestionar">
             <i className="bi bi-tags me-1"></i>Reglas
@@ -1350,6 +1463,21 @@ export default function ImportadorBancario() {
       </div>
 
       <div className="card-body">
+        {/* Aviso de bloqueo: otro usuario tiene el extracto en curso */}
+        {bloqueadoPor && (
+          <div className="alert alert-warning border-0 d-flex align-items-start gap-2">
+            <i className="bi bi-lock-fill mt-1"></i>
+            <div>
+              <div className="fw-semibold">Extracto en curso por otro usuario</div>
+              <div className="small">
+                El periodo <strong>{periodo || '(sin detectar)'}</strong> está siendo gestionado por
+                {' '}<strong>{bloqueadoPor}</strong>. Puede consultar el trabajo, pero no exportar
+                hasta que lo libere o expire el bloqueo.
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Datalist de cuentas (para "Cuenta contable del banco" del paso 1) */}
         <datalist id="b-cuentas">
           {cuentas.map(c => <option key={c.codigo} value={c.codigo}>{c.descripcion}</option>)}
@@ -1361,11 +1489,11 @@ export default function ImportadorBancario() {
             <div className="alert alert-info border-0 mb-3">
               <i className="bi bi-info-circle me-2"></i>
               Suba el CSV o Excel del banco. Las columnas se detectan por el nombre del encabezado
-              y puede corregir el mapeo manualmente.
+              y puede corregir el mapeo manualmente. El periodo se toma de la fecha menor del extracto.
             </div>
 
             <div className="row g-3 mb-3">
-              <div className="col-md-4">
+              <div className="col-md-3">
                 <label className="form-label small fw-semibold mb-1">Cuenta contable del banco</label>
                 <input className="form-control form-control-sm" list="b-cuentas"
                   value={cuentaBanco}
@@ -1373,7 +1501,14 @@ export default function ImportadorBancario() {
                   onChange={e => setCuentaBanco(e.target.value)} />
                 <div className="small text-muted">{cuentas.find(c => c.codigo === cuentaBanco)?.descripcion || ''}</div>
               </div>
-              <div className="col-md-4">
+              <div className="col-md-3">
+                <label className="form-label small fw-semibold mb-1">Periodo (AAAA-MM)</label>
+                <input className="form-control form-control-sm" value={periodo}
+                  placeholder="Se detecta del archivo"
+                  onChange={e => setPeriodo(e.target.value)} />
+                <div className="small text-muted">Fecha menor del extracto</div>
+              </div>
+              <div className="col-md-3">
                 <label className="form-label small fw-semibold mb-1">Comprobante contable</label>
                 <select className="form-select form-select-sm" value={comprobante}
                   onChange={e => setComprobante(e.target.value)}>
@@ -1383,7 +1518,7 @@ export default function ImportadorBancario() {
                   ))}
                 </select>
               </div>
-              <div className="col-md-4">
+              <div className="col-md-3">
                 <label className="form-label small fw-semibold mb-1">Archivo</label>
                 <div className="border rounded p-2 text-center" style={{ borderStyle: 'dashed', cursor: 'pointer' }}
                   onClick={() => fileRef.current?.click()}>
@@ -1942,6 +2077,78 @@ export default function ImportadorBancario() {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Ventana flotante: borradores guardados en la base de datos ── */}
+      {mostrarBorradores && (
+        <div className="position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-start"
+          style={{ background: 'rgba(0,0,0,0.45)', zIndex: 1060, padding: '48px 16px', overflowY: 'auto' }}
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setMostrarBorradores(false); }}>
+          <div className="bg-white rounded shadow" style={{ width: 'min(820px, 100%)' }}>
+            <div className="d-flex justify-content-between align-items-center border-bottom px-3 py-2">
+              <span className="fw-semibold">
+                <i className="bi bi-folder2-open me-2 text-success"></i>Borradores en la base de datos
+              </span>
+              <button className="btn btn-sm btn-outline-secondary" onClick={() => setMostrarBorradores(false)}
+                title="Cerrar">
+                <i className="bi bi-x-lg"></i>
+              </button>
+            </div>
+            <div className="p-3">
+              <div className="alert alert-light border py-2 px-3 small mb-3">
+                <i className="bi bi-info-circle me-1 text-primary"></i>
+                Importaciones guardadas sin terminar. Puede reanudar una para continuar desde
+                cualquier equipo o eliminarla definitivamente. Los borradores se identifican por
+                cuenta del banco y periodo.
+              </div>
+              {borradoresPendientes.length === 0 ? (
+                <div className="text-muted small py-3 text-center">
+                  No hay borradores activos.
+                </div>
+              ) : (
+                <div className="table-responsive">
+                  <table className="table table-sm align-middle mb-0">
+                    <thead className="table-light">
+                      <tr>
+                        <th>Cuenta</th><th>Periodo</th><th>Estado</th>
+                        <th>Actualizado</th><th className="text-end">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {borradoresPendientes.map(b => (
+                        <tr key={b.id}>
+                          <td className="small">
+                            <code>{b.cuenta_banco}</code> {b.cuenta_banco_descripcion}
+                          </td>
+                          <td className="small text-nowrap">{b.periodo}</td>
+                          <td className="small">
+                            {b.estado === 'C'
+                              ? <span className="badge bg-warning text-dark">
+                                  En curso{b.en_curso_por_nombre ? ` · ${b.en_curso_por_nombre}` : ''}
+                                </span>
+                              : <span className="badge bg-secondary">Borrador</span>}
+                          </td>
+                          <td className="small text-nowrap">
+                            {b.updated_at ? new Date(b.updated_at).toLocaleString('es-CO') : ''}
+                          </td>
+                          <td className="text-end text-nowrap">
+                            <button className="btn btn-sm btn-success me-1" onClick={() => reanudarBorrador(b)}>
+                              <i className="bi bi-play-fill me-1"></i>Reanudar
+                            </button>
+                            <button className="btn btn-sm btn-outline-danger"
+                              title="Eliminar definitivamente" onClick={() => eliminarBorradorPendiente(b)}>
+                              <i className="bi bi-trash"></i>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>

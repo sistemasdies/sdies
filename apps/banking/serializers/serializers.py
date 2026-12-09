@@ -1,8 +1,9 @@
 from rest_framework import serializers
 from apps.banking.models import (
     CuentaBancaria, TransaccionBancaria, ConciliacionBancaria,
-    ReglaClasificacion, CuentaContraparte,
+    ReglaClasificacion, CuentaContraparte, BorradorImportacion,
 )
+from apps.accounting.models import Cuenta
 
 
 class CuentaBancariaSerializer(serializers.ModelSerializer):
@@ -116,3 +117,39 @@ class CuentaContraparteSerializer(serializers.ModelSerializer):
             created_by=self.context['request'].user,
             **validated_data
         )
+
+
+class BorradorImportacionSerializer(serializers.ModelSerializer):
+    """Borrador de importación de extracto bancario (clave cuenta + periodo)."""
+
+    cuenta_banco = serializers.SlugRelatedField(
+        slug_field='codigo', queryset=Cuenta.objects.filter(deleted=False))
+    cuenta_banco_descripcion = serializers.CharField(
+        source='cuenta_banco.descripcion', read_only=True)
+    estado_display = serializers.CharField(
+        source='get_estado_display', read_only=True)
+    en_curso_por_nombre = serializers.CharField(
+        source='en_curso_por.NameUser', read_only=True, default=None)
+
+    class Meta:
+        model  = BorradorImportacion
+        fields = ['id', 'cuenta_banco', 'cuenta_banco_descripcion', 'periodo',
+                  'datos', 'estado', 'estado_display', 'en_curso_por',
+                  'en_curso_por_nombre', 'inicio_bloqueo',
+                  'created_at', 'updated_at']
+        read_only_fields = ['id', 'estado', 'estado_display', 'en_curso_por',
+                            'en_curso_por_nombre', 'inicio_bloqueo',
+                            'created_at', 'updated_at']
+
+    def validate_periodo(self, value):
+        value = (value or '').strip()
+        if len(value) != 7 or value[4] != '-' or not value[:4].isdigit() \
+                or not value[5:].isdigit() or not (1 <= int(value[5:]) <= 12):
+            raise serializers.ValidationError('Use el formato AAAA-MM, por ejemplo 2026-01.')
+        return value
+
+    def validate_datos(self, value):
+        if value is not None and not isinstance(value, dict):
+            raise serializers.ValidationError('Los datos del borrador deben ser un objeto.')
+        return value or {}
+
