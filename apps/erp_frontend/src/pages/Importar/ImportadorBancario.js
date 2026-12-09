@@ -565,19 +565,54 @@ export default function ImportadorBancario() {
     }
   };
 
-  // ── Borrador: cargar los activos al abrir el importador ──────────────────
+  // ── Borrador: cargar los activos desde la base de datos ──────────────────
+  const cargarBorradores = async (silencioso = true) => {
+    try {
+      const r = await getBorradores({ estado: 'activos', page_size: 100 });
+      const lista = r.data.results || r.data || [];
+      setBorradoresPendientes(lista);
+      return lista;
+    } catch {
+      if (!silencioso) toast.error('No se pudieron cargar los borradores');
+      return [];
+    }
+  };
+
+  // Guarda de inmediato el trabajo actual (sin esperar el debounce).
+  const guardarAhora = async () => {
+    if (borradorFinalizado.current) return null;
+    if (!cuentaBanco || !periodo) return null;
+    if (!filas.length && paso === 1) return null;
+    try {
+      const r = await guardarBorrador({
+        cuenta_banco: cuentaBanco, periodo, datos: estadoBorrador,
+      });
+      setBorradorId(r.data.id);
+      setGuardadoEn(Date.now());
+      setBorradoresPendientes(x => [r.data, ...x.filter(d => d.id !== r.data.id)]);
+      return r.data;
+    } catch (err) {
+      if (err.response?.status === 409) {
+        setBloqueadoPor(err.response.data?.bloqueado_por || 'otro usuario');
+      }
+      return null;
+    }
+  };
+
+  const abrirBorradores = async () => {
+    setMostrarBorradores(true);
+    // Asegura que el avance actual esté persistido antes de listar.
+    await guardarAhora();
+    await cargarBorradores(false);
+  };
+
   useEffect(() => {
     let activo = true;
-    getBorradores({ estado: 'activos', page_size: 100 })
-      .then(r => {
+    cargarBorradores()
+      .then(lista => {
         if (!activo) return;
-        const lista = r.data.results || r.data || [];
-        if (lista.length) {
-          setBorradoresPendientes(lista);
-          setMostrarBorradores(true);
-        }
+        if (lista.length) setMostrarBorradores(true);
       })
-      .catch(() => { /* sin borradores o sin conexión */ })
       .finally(() => { if (activo) setBorradorListo(true); });
     return () => { activo = false; };
   }, []);
@@ -593,6 +628,7 @@ export default function ImportadorBancario() {
         .then(r => {
           setBorradorId(r.data.id);
           setGuardadoEn(Date.now());
+          setBorradoresPendientes(x => [r.data, ...x.filter(d => d.id !== r.data.id)]);
         })
         .catch(err => {
           if (err.response?.status === 409) {
@@ -603,7 +639,8 @@ export default function ImportadorBancario() {
               toast.error(`El extracto ya está en curso por ${por}.`);
             }
           } else {
-            toast.error('No se pudo guardar el borrador en la base de datos.');
+            const detalle = err.response?.data?.detail || err.message || '';
+            toast.error(`No se pudo guardar el borrador${detalle ? `: ${detalle}` : ''}`);
           }
         });
     }, 700);
@@ -1445,7 +1482,7 @@ export default function ImportadorBancario() {
               <i className="bi bi-trash me-1"></i>Descartar borrador
             </button>
           )}
-          <button className="btn btn-outline-success btn-sm" onClick={() => setMostrarBorradores(true)}
+          <button className="btn btn-outline-success btn-sm" onClick={abrirBorradores}
             title="Ver importaciones guardadas en la base de datos">
             <i className="bi bi-folder2-open me-1"></i>Borradores
             {borradoresPendientes.length > 0 && (
