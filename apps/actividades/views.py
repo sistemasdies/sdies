@@ -6,12 +6,14 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.filters import BaseInFilter
 from django_filters import rest_framework as django_filters
-from django.db.models import F
+from django.db.models import F, Q
 
 from apps.actividades.models import Acontecimiento, FotoAcontecimiento, Asistencia, Visitacion
 from apps.actividades.serializers import (
     AcontecimientoSerializer, FotoAcontecimientoSerializer, AsistenciaSerializer, VisitacionSerializer,
+    ResponsableVisitacionSerializer,
 )
+from apps.membresia.models import Membresia
 from apps.core.utils.pagination import StandardPagination
 from apps.core.views import HardDeleteMixin
 from apps.core.services import cloudinary_service
@@ -184,15 +186,16 @@ class VisitacionViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
     filterset_fields = ['congregacion', 'fecha', 'modo']
     search_fields = [
         'objeto_visita', 'comentarios',
-        'visitado__tercero__cedula', 'visitado__tercero__nombre1',
-        'visitado__tercero__apellido1', 'responsable__tercero__cedula',
-        'responsable__tercero__nombre1', 'responsable__tercero__apellido1',
+        'visitado__cedula', 'visitado__nombre1', 'visitado__nombre2',
+        'visitado__apellido1', 'visitado__apellido2', 'visitado__razon_social',
+        'responsable__tercero__cedula', 'responsable__tercero__nombre1',
+        'responsable__tercero__apellido1',
         'congregacion__codigo', 'congregacion__nombre',
     ]
     ordering_fields = ['fecha', 'congregacion', 'item']
     ordering = ['-fecha', 'congregacion', 'item']
     queryset = Visitacion.objects.all().select_related(
-        'congregacion', 'visitado__tercero', 'responsable__tercero')
+        'congregacion', 'visitado', 'responsable__tercero')
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -200,6 +203,28 @@ class VisitacionViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
         if scope['congregaciones'] is not None:
             qs = qs.filter(congregacion__codigo__in=scope['congregaciones'])
         return qs
+
+    @action(detail=False, methods=['get'], url_path='responsables')
+    def responsables(self, request):
+        """Búsqueda de responsables sin alcance de congregación."""
+        qs = Membresia.objects.select_related('tercero').order_by(
+            'tercero__apellido1', 'tercero__nombre1')
+        term = (request.query_params.get('search') or '').strip()
+        if term:
+            qs = qs.filter(
+                Q(tercero__cedula__icontains=term)
+                | Q(tercero__nombre1__icontains=term)
+                | Q(tercero__nombre2__icontains=term)
+                | Q(tercero__apellido1__icontains=term)
+                | Q(tercero__apellido2__icontains=term)
+                | Q(tercero__razon_social__icontains=term)
+            )
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            serializer = ResponsableVisitacionSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = ResponsableVisitacionSerializer(qs, many=True)
+        return Response(serializer.data)
 
     def perform_create(self, serializer):
         serializer.save()

@@ -42,3 +42,5 @@ export const getVisitacion     = (id)      => API.get(`/actividades/visitaciones
 export const createVisitacion  = (data)    => API.post('/actividades/visitaciones/', data);
 export const updateVisitacion  = (id, data) => API.put(`/actividades/visitaciones/${id}/`, data);
 export const deleteVisitacion  = (id)      => API.delete(`/actividades/visitaciones/${id}/`);
+export const getResponsablesVisitacion = (params) =>
+  API.get('/actividades/visitaciones/responsables/', { params });

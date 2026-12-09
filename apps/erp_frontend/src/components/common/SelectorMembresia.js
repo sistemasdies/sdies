@@ -12,9 +12,12 @@ const PAGE = 20;
  *   onCerrar       fn()
  *   onElegir       fn(item)
  *   cedulaInicial  string — precarga el buscador con la cédula actual
+ *   congregacion   string — opcional. Filtra por congregación.
+ *   buscador       fn(params) — opcional. Reemplaza getMembresias() por una
+ *                  búsqueda propia (ej. sin alcance de congregación).
  */
 export default function SelectorMembresia({
-  abierto, onCerrar, onElegir, cedulaInicial, congregacion,
+  abierto, onCerrar, onElegir, cedulaInicial, congregacion, buscador,
 }) {
   const [q, setQ]           = useState('');
   const [lista, setLista]   = useState([]);
@@ -37,14 +40,14 @@ export default function SelectorMembresia({
     setCargando(true);
     const params = { page: pagina, page_size: PAGE, ...(q.trim() && { search: q.trim() }) };
     if (congregacion) params.congregacion = congregacion;
-    getMembresias(params)
+    (buscador || getMembresias)(params)
       .then(r => {
         setLista(r.data.results || r.data);
         setTotal(r.data.count || 0);
       })
       .catch(() => {})
       .finally(() => setCargando(false));
-  }, [q, pagina]);
+  }, [q, pagina, congregacion, buscador]);
 
   useEffect(() => {
     if (!abierto) return;

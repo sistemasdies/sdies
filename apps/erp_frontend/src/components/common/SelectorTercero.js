@@ -16,9 +16,12 @@ const PAGE = 20;
  *   cedulaInicial       string — precarga el buscador con la cédula actual
  *   cargarReservados    fn() => Promise<array> — opcional. Si se pasa, marca
  *                       las cédulas que ya están usadas con un badge.
+ *   tipoPersona         'N' | 'J' — opcional. Filtra por tipo de persona.
+ *   titulo              string — opcional. Personaliza el encabezado.
  */
 export default function SelectorTercero({
   abierto, onCerrar, onElegir, cedulaInicial, cargarReservados, onGenerarCodigo,
+  tipoPersona, titulo,
 }) {
   const [q, setQ]         = useState('');
   const [lista, setLista] = useState([]);
@@ -36,7 +39,7 @@ export default function SelectorTercero({
     setPagina(1);
     if (cargarReservados) {
       Promise.resolve(cargarReservados())
-        .then(r => setReservados(new Set(r || [])))
+        .then(r => setReservados(new Set(r?.data ?? r ?? [])))
         .catch(() => setReservados(new Set()));
     } else {
       setReservados(new Set());
@@ -47,7 +50,11 @@ export default function SelectorTercero({
 
   const buscar = useCallback(() => {
     setCargando(true);
-    const params = { page: pagina, page_size: PAGE, ...(q.trim() && { search: q.trim() }) };
+    const params = {
+      page: pagina, page_size: PAGE,
+      ...(q.trim() && { search: q.trim() }),
+      ...(tipoPersona && { tipo_persona: tipoPersona }),
+    };
     getTerceros(params)
       .then(r => {
         setLista(r.data.results || r.data);
@@ -55,7 +62,7 @@ export default function SelectorTercero({
       })
       .catch(() => {})
       .finally(() => setCargando(false));
-  }, [q, pagina]);
+  }, [q, pagina, tipoPersona]);
 
   useEffect(() => {
     if (!abierto) return;
@@ -79,7 +86,7 @@ export default function SelectorTercero({
         <div className="modal-content">
           <div className="modal-header bg-dark text-white py-2">
             <h6 className="modal-title">
-              <i className="bi bi-search me-2"></i>Buscar tercero
+              <i className="bi bi-search me-2"></i>{titulo || 'Buscar tercero'}
             </h6>
             <button type="button" className="btn-close btn-close-white" onClick={onCerrar}></button>
           </div>

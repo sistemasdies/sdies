@@ -6,11 +6,14 @@ import Spinner from '../../components/common/Spinner';
 import EmptyState from '../../components/common/EmptyState';
 import SelectorCongregacion from '../../components/common/SelectorCongregacion';
 import SelectorMembresia from '../../components/common/SelectorMembresia';
+import SelectorTercero from '../../components/common/SelectorTercero';
 import { usePerm } from '../../hooks/usePerm';
 import {
   getVisitaciones, createVisitacion, updateVisitacion, deleteVisitacion,
+  getResponsablesVisitacion,
 } from '../../api/actividades';
 import { getCongregaciones } from '../../api/congregaciones';
+import { getCedulasConMembresia } from '../../api/membresias';
 import { formatDate } from '../../utils/formato';
 import toast from 'react-hot-toast';
 
@@ -146,12 +149,21 @@ export default function VisitacionPage() {
     return <i className={`bi bi-arrow-${orden.dir === 'asc' ? 'up' : 'down'} ms-1 small`}></i>;
   };
 
-  const setMiembro = (campo, item) => {
+  const setVisitado = (item) => {
     setForm(f => ({
       ...f,
-      [campo]: item.id,
-      [`${campo}_cedula`]: item.tercero?.cedula || '',
-      [`${campo}_nombre`]: item.nombre_completo || '',
+      visitado: item.id,
+      visitado_cedula: item.cedula || '',
+      visitado_nombre: item.nombre_completo || '',
+    }));
+  };
+
+  const setResponsable = (item) => {
+    setForm(f => ({
+      ...f,
+      responsable: item.id,
+      responsable_cedula: item.tercero?.cedula || '',
+      responsable_nombre: item.nombre_completo || '',
     }));
   };
 
@@ -159,7 +171,7 @@ export default function VisitacionPage() {
     <MainLayout>
       <TopBar title="Visitación" />
       <div className="p-4">
-        <PageHeader title="Visitación" subtitle="Registro de visitas a miembros">
+        <PageHeader title="Visitación" subtitle="Registro de visitas a personas">
           {canAdd && (
             <button className="btn btn-success btn-sm" onClick={abrirNuevo}>
               <i className="bi bi-plus-lg me-2"></i>Nueva visitación
@@ -296,7 +308,7 @@ export default function VisitacionPage() {
                       <div className="input-group">
                         <input className="form-control" readOnly
                           value={form.visitado ? `${form.visitado_cedula} — ${form.visitado_nombre}` : ''}
-                          placeholder="Seleccione un miembro" />
+                          placeholder="Seleccione una persona (natural)" />
                         <button type="button" className="btn btn-outline-success" onClick={() => setSelectorVisitado(true)}>
                           <i className="bi bi-search"></i>
                         </button>
@@ -354,19 +366,21 @@ export default function VisitacionPage() {
         onCerrar={() => setSelectorCong(false)}
         onElegir={c => setForm(f => ({ ...f, congregacion: c.codigo }))} />
 
-      <SelectorMembresia
+      <SelectorTercero
         abierto={selectorVisitado}
         cedulaInicial={form.visitado_cedula}
-        congregacion={form.congregacion}
+        tipoPersona="N"
+        titulo="Buscar visitado"
+        cargarReservados={getCedulasConMembresia}
         onCerrar={() => setSelectorVisitado(false)}
-        onElegir={item => setMiembro('visitado', item)} />
+        onElegir={setVisitado} />
 
       <SelectorMembresia
         abierto={selectorResponsable}
         cedulaInicial={form.responsable_cedula}
-        congregacion={form.congregacion}
+        buscador={getResponsablesVisitacion}
         onCerrar={() => setSelectorResponsable(false)}
-        onElegir={item => setMiembro('responsable', item)} />
+        onElegir={setResponsable} />
     </MainLayout>
   );
 }

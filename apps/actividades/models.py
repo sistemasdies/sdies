@@ -77,7 +77,7 @@ class Asistencia(BaseModel):
 
 
 class Visitacion(BaseModel):
-    """Registro de visitas realizadas a miembros de una congregación."""
+    """Registro de visitas realizadas a personas de una congregación."""
 
     MODO_CHOICES = [
         ('1', 'Presencial'),
@@ -93,7 +93,7 @@ class Visitacion(BaseModel):
     fecha = models.DateField()
     modo = models.CharField(max_length=1, choices=MODO_CHOICES, default='1')
     visitado = models.ForeignKey(
-        'membresia.Membresia', on_delete=models.PROTECT,
+        'accounting.Tercero', on_delete=models.PROTECT,
         related_name='visitas_recibidas',
     )
     objeto_visita = models.CharField(max_length=50, verbose_name='Objeto de la visita')
