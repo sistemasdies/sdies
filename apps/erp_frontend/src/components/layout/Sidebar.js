@@ -96,6 +96,7 @@ const GRUPOS = [
     requerir_hijos: true,
     hijos: [
       { to: '/configuracion/datos-generales', icon: 'bi-building-gear', label: 'Datos Generales', mod: 'datos_generales' },
+      { to: '/configuracion/idiomas',          icon: 'bi-translate',      label: 'Idiomas',         mod: 'idiomas' },
       { to: '/roles',                         icon: 'bi-shield',        label: 'Roles',           mod: 'roles' },
       { to: '/usuarios',                      icon: 'bi-person-gear',   label: 'Usuarios',        mod: 'usuarios' },
     ],

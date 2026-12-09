@@ -18,6 +18,7 @@ const MODULE_MAP = {
   '/procesos/exportar-datos': 'exportar',
   '/procesos/correccion-datos': 'correccion_datos',
   '/configuracion/datos-generales': 'datos_generales',
+  '/configuracion/idiomas': 'idiomas',
   '/usuarios':            'usuarios',
   '/roles':               'roles',
   '/secretaria/membresia':'membresias',

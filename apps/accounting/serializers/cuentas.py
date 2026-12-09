@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from apps.accounting.models import Cuenta
+from apps.accounting.services.idiomas_service import sincronizar_traduccion
 
 
 class CuentaSerializer(serializers.ModelSerializer):
@@ -27,11 +28,24 @@ class CuentaSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("naturaleza debe ser D o C.")
         return value.upper() if value else value
 
+    def validate_codigo(self, value):
+        # El código es la identidad de la cuenta y está referenciado por las
+        # traducciones (CuentaEnIdioma). No se permite cambiarlo al editar.
+        value = (value or '').strip()
+        if self.instance and value != self.instance.codigo:
+            raise serializers.ValidationError(
+                'No se puede modificar el código de la cuenta.')
+        return value
+
     def create(self, validated_data):
-        return Cuenta.objects.create(**validated_data)
+        cuenta = Cuenta.objects.create(**validated_data)
+        sincronizar_traduccion(cuenta)
+        return cuenta
 
     def update(self, instance, validated_data):
-        return super().update(instance, validated_data)
+        cuenta = super().update(instance, validated_data)
+        sincronizar_traduccion(cuenta)
+        return cuenta
 
 
 class CuentaArbolSerializer(serializers.ModelSerializer):

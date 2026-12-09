@@ -4,6 +4,7 @@ import TopBar from '../../components/layout/TopBar';
 import PageHeader from '../../components/common/PageHeader';
 import Spinner from '../../components/common/Spinner';
 import { getCuentasArbol, getCuentas, createCuenta, updateCuenta, deleteCuenta } from '../../api/cuentas';
+import { getIdiomas, activarIdioma } from '../../api/idiomas';
 import toast from 'react-hot-toast';
 import { usePerm } from '../../hooks/usePerm';
 
@@ -118,17 +119,50 @@ export default function CuentasPage() {
   const [mensajeError, setMensajeError] = useState('');
   const [editando,     setEditando]     = useState(null);
   const [checking,     setChecking]     = useState(false);
+  const [idiomas,      setIdiomas]      = useState([]);
+  const [cambiandoIdioma, setCambiandoIdioma] = useState(false);
   const descRef = useRef(null);
   const { canAdd, canEdit, canDel } = usePerm(window.location.pathname);
+  const permIdiomas = usePerm('/configuracion/idiomas');
+  const idiomaActivo = idiomas.find(i => i.activo)?.CodIdioma || '';
 
   const cargar = useCallback(() => {
     setLoading(true);
-    getCuentasArbol()
+    return getCuentasArbol()
       .then(r => setCuentas(r.data))
       .finally(() => setLoading(false));
   }, []);
 
+  const cargarIdiomas = useCallback(() => {
+    return getIdiomas()
+      .then(r => setIdiomas(r.data.results || r.data || []))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => { cargar(); }, [cargar]);
+
+  useEffect(() => {
+    if (permIdiomas.canEnter) cargarIdiomas();
+  }, [permIdiomas.canEnter, cargarIdiomas]);
+
+  const cambiarIdioma = async (e) => {
+    const codigo = e.target.value;
+    const idioma = idiomas.find(i => i.CodIdioma === codigo);
+    if (!codigo || codigo === idiomaActivo || !idioma) return;
+    if (!window.confirm(
+      `¿Cambiar TODAS las descripciones del plan de cuentas a "${idioma.Idioma}"?\n\n` +
+      'Esto afecta a todos los usuarios y a los módulos que muestran cuentas.')) return;
+    setCambiandoIdioma(true);
+    try {
+      await activarIdioma(codigo);
+      toast.success(`Idioma cambiado a ${idioma.Idioma}`);
+      await Promise.all([cargar(), cargarIdiomas()]);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'No se pudo cambiar el idioma');
+    } finally {
+      setCambiandoIdioma(false);
+    }
+  };
 
   // ── Abrir modal ───────────────────────────────────────────────────────
   const abrirNuevo = () => {
@@ -459,6 +493,24 @@ export default function CuentasPage() {
       <TopBar title="Plan de Cuentas" />
       <div className="p-4">
         <PageHeader title="Plan Único de Cuentas" subtitle="PUC Colombia — estructura jerárquica">
+          {permIdiomas.canEnter && (
+            <div className="input-group" style={{ width: 210 }}
+              title="Idioma de las descripciones de las cuentas">
+              <span className="input-group-text bg-white">
+                <i className="bi bi-translate"></i>
+              </span>
+              <select className="form-select" value={idiomaActivo}
+                onChange={cambiarIdioma}
+                disabled={!permIdiomas.canEdit || cambiandoIdioma}>
+                {idiomaActivo === '' && <option value="">—</option>}
+                {idiomas.map(i => (
+                  <option key={i.CodIdioma} value={i.CodIdioma}>
+                    {i.Idioma}{i.activo ? ' ✓' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <button className="btn btn-outline-secondary" onClick={imprimirPDF}>
             <i className="bi bi-printer me-1"></i>Imprimir / PDF
           </button>

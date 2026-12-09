@@ -28,6 +28,7 @@ import CopiaSeguridadPage from './pages/Procesos/CopiaSeguridadPage';
 import ExportarDatosPage  from './pages/Procesos/ExportarDatosPage';
 import CorreccionDatosPage from './pages/Procesos/CorreccionDatosPage';
 import DatosGeneralesPage from './pages/Configuracion/DatosGeneralesPage';
+import IdiomasPage      from './pages/Idiomas/IdiomasPage';
 import GenerarPresupuestoPage from './pages/Presupuesto/GenerarPresupuestoPage';
 import PresupuestoVsRealPage from './pages/Presupuesto/PresupuestoVsRealPage';
 import BloquearFechaPage from './pages/BloquearFecha/BloquearFechaPage';
@@ -101,6 +102,7 @@ function AppRoutes() {
       <Route path="/procesos/exportar-datos"      element={<PrivateRoute><ExportarDatosPage /></PrivateRoute>} />
 <Route path="/auditoria"                    element={<PrivateRoute><AuditoriaPage /></PrivateRoute>} />
       <Route path="/configuracion/datos-generales" element={<PrivateRoute><DatosGeneralesPage /></PrivateRoute>} />
+      <Route path="/configuracion/idiomas"        element={<PrivateRoute><IdiomasPage /></PrivateRoute>} />
       <Route path="/secretaria/membresia"        element={<PrivateRoute><MembresiaPage /></PrivateRoute>} />
       <Route path="/secretaria/congregaciones"   element={<PrivateRoute><CongregacionesPage /></PrivateRoute>} />
 <Route path="/secretaria/estados"          element={<PrivateRoute><EstadosPage /></PrivateRoute>} />

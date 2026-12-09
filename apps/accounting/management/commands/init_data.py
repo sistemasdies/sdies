@@ -14,6 +14,7 @@ from django.db import transaction
 
 MODULES = {
     'plan_cuentas':     'Plan de Cuentas',
+    'idiomas':          'Idiomas',
     'asientos':         'Asientos',
     'asientos_plantilla':'Asientos con Plantillas',
     'plantillas':       'Plantillas Contables',
@@ -253,6 +254,11 @@ class Command(BaseCommand):
             padres[codigo] = cuenta
             if c: n += 1
         self.stdout.write(f"  ✓ PUC Colombia: {n} cuentas creadas")
+
+        # Traducciones del idioma base (español) para las cuentas del PUC.
+        from apps.accounting.services.idiomas_service import asegurar_idioma_base
+        asegurar_idioma_base()
+        self.stdout.write("  ✓ Traducciones del idioma base (ES) aseguradas")
 
     def _comprobantes(self, user):
         from apps.accounting.models import Comprobante
