@@ -8,9 +8,11 @@ import { usePerm } from '../../hooks/usePerm';
 import {
   getTiposEvento, createTipoEvento, updateTipoEvento, deleteTipoEvento,
 } from '../../api/agenda';
+import { ICONOS_BOOTSTRAP, ICONOS_POR_CATEGORIA } from './iconosBootstrap';
 import toast from 'react-hot-toast';
 
 const PAGE_SIZE = 100;
+const MAX_ICONOS_MOSTRADOS = 200;
 
 const FORM_VACIO = { nombre: '', color: '#0d6efd', icono: '' };
 
@@ -19,16 +21,6 @@ const COLORES = [
   '#d63384', '#212529', '#ffc107', '#20c997', '#6610f2', '#e83e8c',
   '#00bcd4', '#4caf50', '#ff5722', '#9c27b0', '#795548', '#607d8b',
   '#3f51b5', '#8bc34a', '#ff9800', '#00acc1', '#c2185b', '#7b1fa2',
-];
-
-const ICONOS = [
-  'bi-people', 'bi-people-fill', 'bi-person-hearts', 'bi-heart', 'bi-heart-fill',
-  'bi-music-note', 'bi-music-note-beamed', 'bi-mic', 'bi-moon-stars', 'bi-moon',
-  'bi-fire', 'bi-sun', 'bi-tree', 'bi-flower1', 'bi-house-door', 'bi-house-heart',
-  'bi-book', 'bi-journal-bookmark', 'bi-megaphone', 'bi-flag', 'bi-flag-fill',
-  'bi-star', 'bi-star-fill', 'bi-gift', 'bi-egg-fried', 'bi-cup-hot',
-  'bi-globe', 'bi-globe-americas', 'bi-crosshair', 'bi-hospital', 'bi-basket',
-  'bi-chat-heart', 'bi-hand-thumbs-up', 'bi-lightbulb', 'bi-briefcase', 'bi-camera-video',
 ];
 
 const mensajeError = (err, porDefecto) =>
@@ -46,6 +38,20 @@ export default function TiposEventoPage() {
   const [form, setForm] = useState(FORM_VACIO);
   const [editando, setEditando] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [busquedaIcono, setBusquedaIcono] = useState('');
+  const [categoriaIcono, setCategoriaIcono] = useState('todos');
+
+  // Íconos a mostrar: los de la categoría (o todos) filtrados por búsqueda.
+  const qIcono = busquedaIcono.trim().toLowerCase();
+  const baseIconos = categoriaIcono === 'todos'
+    ? ICONOS_BOOTSTRAP
+    : (ICONOS_POR_CATEGORIA.find(c => c.titulo === categoriaIcono)?.iconos || []);
+  const resultadosIcono = qIcono
+    ? baseIconos.filter(ic => ic.slice(3).includes(qIcono))
+    : baseIconos;
+  const iconosVisibles = qIcono
+    ? resultadosIcono.slice(0, MAX_ICONOS_MOSTRADOS)
+    : resultadosIcono;
 
   const cargar = useCallback(() => {
     setLoading(true);
@@ -60,12 +66,16 @@ export default function TiposEventoPage() {
   const abrirNuevo = () => {
     setEditando(null);
     setForm(FORM_VACIO);
+    setBusquedaIcono('');
+    setCategoriaIcono('todos');
     setModal(true);
   };
 
   const abrirEditar = (t) => {
     setEditando(t);
     setForm({ nombre: t.nombre || '', color: t.color || '#0d6efd', icono: t.icono || '' });
+    setBusquedaIcono('');
+    setCategoriaIcono('todos');
     setModal(true);
   };
 
@@ -181,7 +191,7 @@ export default function TiposEventoPage() {
       {modal && (
         <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.5)', zIndex: 1060 }}
           onClick={e => { if (e.target === e.currentTarget) setModal(false); }}>
-          <div className="modal-dialog modal-dialog-centered">
+          <div className="modal-dialog modal-dialog-centered modal-lg">
             <div className="modal-content shadow">
               <div className="modal-header bg-success text-white">
                 <h5 className="modal-title">
@@ -193,7 +203,7 @@ export default function TiposEventoPage() {
               <form onSubmit={guardar}>
                 <div className="modal-body">
                   <div className="row g-3">
-                    <div className="col-12">
+                    <div className="col-12 col-md-4">
                       <label className="form-label small fw-semibold">
                         Nombre <span className="text-danger">*</span>
                       </label>
@@ -201,7 +211,7 @@ export default function TiposEventoPage() {
                         placeholder="Ej: Culto, Oración, Vigilia…"
                         onChange={e => setForm({ ...form, nombre: e.target.value })} />
                     </div>
-                    <div className="col-12">
+                    <div className="col-12 col-md-8">
                       <label className="form-label small fw-semibold">Color</label>
                       <div className="d-flex align-items-center gap-2 flex-wrap">
                         {COLORES.map(c => (
@@ -217,17 +227,53 @@ export default function TiposEventoPage() {
                     </div>
                     <div className="col-12">
                       <label className="form-label small fw-semibold">Ícono</label>
-                      <div className="border rounded p-2 bg-light" style={{ maxHeight: 160, overflowY: 'auto' }}>
-                        <div className="d-flex flex-wrap gap-1">
-                          {ICONOS.map(ic => (
-                            <button key={ic} type="button"
-                              className={`btn btn-sm p-1 ${form.icono === ic ? 'btn-success' : 'btn-outline-secondary'}`}
-                              title={ic}
-                              onClick={() => setForm({ ...form, icono: ic })}>
-                              <i className={`bi ${ic}`} style={{ fontSize: '1.1rem' }}></i>
-                            </button>
-                          ))}
+                      <div className="row g-2 mb-2">
+                        <div className="col-12 col-md-5">
+                          <select className="form-select form-select-sm" value={categoriaIcono}
+                            onChange={e => setCategoriaIcono(e.target.value)}>
+                            <option value="todos">Todos ({ICONOS_BOOTSTRAP.length})</option>
+                            {ICONOS_POR_CATEGORIA.map(c => (
+                              <option key={c.titulo} value={c.titulo}>{c.titulo} ({c.iconos.length})</option>
+                            ))}
+                          </select>
                         </div>
+                        <div className="col-12 col-md-7">
+                          <div className="input-group input-group-sm">
+                            <span className="input-group-text"><i className="bi bi-search"></i></span>
+                            <input className="form-control" value={busquedaIcono}
+                              placeholder="Buscar dentro de la categoría…"
+                              onChange={e => setBusquedaIcono(e.target.value)} />
+                            {busquedaIcono && (
+                              <button type="button" className="btn btn-outline-secondary"
+                                onClick={() => setBusquedaIcono('')}>
+                                <i className="bi bi-x-lg"></i>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="border rounded p-2 bg-light" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                        {iconosVisibles.length === 0 ? (
+                          <div className="small text-muted text-center py-3">
+                            Sin resultados para "{busquedaIcono.trim()}".
+                          </div>
+                        ) : (
+                          <div className="d-flex flex-wrap gap-1">
+                            {iconosVisibles.map(ic => (
+                              <button key={ic} type="button"
+                                className={`btn btn-sm p-1 ${form.icono === ic ? 'btn-success' : 'btn-outline-secondary'}`}
+                                title={ic}
+                                onClick={() => setForm({ ...form, icono: ic })}>
+                                <i className={`bi ${ic}`} style={{ fontSize: '1.1rem' }}></i>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {qIcono && resultadosIcono.length > MAX_ICONOS_MOSTRADOS && (
+                          <div className="small text-muted mt-1">
+                            Mostrando {MAX_ICONOS_MOSTRADOS} de {resultadosIcono.length} — refina la búsqueda.
+                          </div>
+                        )}
                       </div>
                       <div className="d-flex align-items-center gap-2 mt-1">
                         <input className="form-control form-control-sm font-monospace" maxLength={40}

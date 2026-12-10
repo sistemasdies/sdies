@@ -3,16 +3,52 @@ import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
 import Spinner from '../../components/common/Spinner';
 import { getCumpleanos } from '../../api/terceros';
+import { getEventosRango } from '../../api/agenda';
 import { updateMe } from '../../api/auth';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formato';
 import toast from 'react-hot-toast';
 
+const diasHasta = (fecha) => {
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  const d = new Date(fecha + 'T00:00:00');
+  return Math.round((d - hoy) / 86400000);
+};
+
+const etiquetaDia = (fecha) => {
+  const dias = diasHasta(fecha);
+  if (dias === 0) return 'Hoy';
+  if (dias === 1) return 'Mañana';
+  return `En ${dias} días`;
+};
+
 export default function DashboardPage() {
-  const { user, refrescar, marca } = useAuth();
+  const { user, refrescar, marca, hasModulePermission } = useAuth();
   const [cumpleanos, setCumpleanos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showCumple, setShowCumple] = useState(false);
+
+  // Agenda: próximos eventos (solo si el usuario tiene acceso al módulo).
+  const puedeVerAgenda = hasModulePermission('agenda', 'acceder');
+  const [showAgenda, setShowAgenda] = useState(false);
+  const [eventosAgenda, setEventosAgenda] = useState([]);
+  const [loadingAgenda, setLoadingAgenda] = useState(false);
+
+  const abrirAgenda = async () => {
+    setShowAgenda(true);
+    if (eventosAgenda.length) return;
+    setLoadingAgenda(true);
+    try {
+      const hoy = new Date();
+      const iso = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+      const r = await getEventosRango({ desde: iso });
+      setEventosAgenda((r.data || []).slice(0, 5));
+    } catch {
+      toast.error('No se pudieron cargar los próximos eventos');
+    } finally {
+      setLoadingAgenda(false);
+    }
+  };
 
   const [modalPerfil, setModalPerfil] = useState(false);
   const [guardandoPerfil, setGuardandoPerfil] = useState(false);
@@ -63,12 +99,18 @@ export default function DashboardPage() {
 
   return (
     <MainLayout>
-      <TopBar title="Dashboard" LabelVersion="v 1.27">
+      <TopBar title="Dashboard" LabelVersion="v 1.27.1">
         <div className="d-flex align-items-center gap-2">
           <button type="button" className="btn btn-sm btn-outline-success"
             onClick={abrirPerfil} title="Mis datos">
             <i className="bi bi-person-gear me-1"></i>Mis Datos
           </button>
+          {puedeVerAgenda && (
+            <button type="button" className="btn btn-sm btn-outline-success"
+              onClick={abrirAgenda} title="Próximos eventos">
+              <i className="bi bi-calendar2-event me-1"></i>Agenda
+            </button>
+          )}
           <button type="button" className="btn btn-sm btn-outline-success"
             onClick={() => setShowCumple(true)} title="Cumpleaños">
             <i className="bi bi-cake2 me-1"></i>Cumpleaños
@@ -186,6 +228,50 @@ export default function DashboardPage() {
                             <span className="badge bg-success">{formatDate(c.fecha_cumple)}</span>
                             <span className="text-muted ms-1" style={{ fontSize: 11 }}>{c.dias === 0 ? 'Hoy' : c.dias === 1 ? 'Mañana' : `En ${c.dias} días`}</span>
                           </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Popup Agenda: próximos eventos */}
+      {showAgenda && (
+        <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.5)', zIndex: 1060 }}>
+          <div className="modal-dialog modal-dialog-centered" style={{ width: '50%', maxWidth: '50%' }}>
+            <div className="modal-content shadow">
+              <div className="modal-header bg-success text-white">
+                <h5 className="modal-title"><i className="bi bi-calendar2-event me-2"></i>Próximos eventos</h5>
+                <button type="button" className="btn-close btn-close-white" onClick={() => setShowAgenda(false)}></button>
+              </div>
+              <div className="modal-body p-0">
+                {loadingAgenda ? (
+                  <div className="py-4"><Spinner /></div>
+                ) : eventosAgenda.length === 0 ? (
+                  <div className="text-muted small text-center py-4">No hay eventos próximos.</div>
+                ) : (
+                  <div className="list-group list-group-flush">
+                    {eventosAgenda.map(ev => (
+                      <div key={ev.id} className="list-group-item py-2 px-3">
+                        <div className="d-flex align-items-center gap-2">
+                          <i className={`bi ${ev.tipo_evento_icono || 'bi-calendar2-event'}`}
+                            style={{ color: ev.tipo_evento_color || '#198754', fontSize: '1.2rem' }}></i>
+                          <div className="flex-grow-1 min-w-0">
+                            <div className="small fw-semibold text-truncate">{ev.descripcion}</div>
+                            <div className="text-muted" style={{ fontSize: 11 }}>
+                              {ev.tipo_evento_nombre}{ev.area_nombre ? ` · ${ev.area_nombre}` : ''}
+                            </div>
+                          </div>
+                          <div className="text-end text-nowrap">
+                            <span className="badge bg-success">{formatDate(ev.fecha)}</span>
+                            <div className="text-muted" style={{ fontSize: 11 }}>
+                              <span className="font-monospace">{(ev.hora || '').slice(0, 5)}</span>
+                              <span className="ms-1">{etiquetaDia(ev.fecha)}</span>
+                            </div>
+                          </div>
                         </div>
                       </div>
                     ))}
