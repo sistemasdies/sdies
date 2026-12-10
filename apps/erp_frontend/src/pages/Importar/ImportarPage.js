@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Navigate, useParams } from 'react-router-dom';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
 import ImportadorCuentas           from './ImportadorCuentas';
@@ -17,63 +17,43 @@ import ImportadorCategorias       from './ImportadorCategorias';
 import ImportadorUbicaciones     from './ImportadorUbicaciones';
 import ImportadorEstadosActivos  from './ImportadorEstadosActivos';
 import ImportadorActivos         from './ImportadorActivos';
+import { IMPORTADORES } from './importadores';
 
-const MODULOS = [
-  { id: 'cuentas',          label: 'Plan de Cuentas',       icon: 'bi-diagram-3',    color: 'success' },
-  { id: 'terceros',         label: 'Terceros',               icon: 'bi-people',       color: 'primary' },
-  { id: 'membresias',       label: 'Membresía',              icon: 'bi-person-vcard', color: 'success' },
-  { id: 'cargos',           label: 'Cargos',                 icon: 'bi-briefcase',    color: 'primary' },
-  { id: 'areas_trabajo',    label: 'Áreas de Trabajo',       icon: 'bi-grid',         color: 'success' },
-  { id: 'equipos_trabajo',  label: 'Equipos de Trabajo',     icon: 'bi-people-fill',  color: 'info'    },
-  { id: 'categorias_activos', label: 'Categorías Activos',   icon: 'bi-tags', color: 'warning' },
-  { id: 'ubicaciones_activos', label: 'Ubicaciones Activos', icon: 'bi-geo-alt', color: 'info' },
-  { id: 'estados_activos', label: 'Estados Activos',         icon: 'bi-check2-circle', color: 'success' },
-  { id: 'activos_fijos',   label: 'Activos Fijos',           icon: 'bi-pc-display', color: 'primary' },
-  { id: 'centros_costo',    label: 'Centros de Costo',       icon: 'bi-bullseye',     color: 'warning' },
-  { id: 'comprobantes',     label: 'Comprobantes',           icon: 'bi-receipt',      color: 'info'    },
-  { id: 'movicont',         label: 'Movimientos (MoviCont)', icon: 'bi-journal-arrow-up', color: 'success' },
-  { id: 'bancario',         label: 'Extracto Bancario',      icon: 'bi-bank',             color: 'info'    },
-  { id: 'plantillas',       label: 'Títulos de Plantillas',  icon: 'bi-journals',     color: 'success' },
-  { id: 'det_plantillas',   label: 'Detalles de Plantillas', icon: 'bi-list-ul',      color: 'primary' },
-];
+// Mapa slug → componente. Solo aquí se asocian los importadores concretos;
+// el SideMenu usa únicamente los metadatos (IMPORTADORES), sin montar ninguno.
+const COMPONENTES = {
+  cuentas:            ImportadorCuentas,
+  terceros:           ImportadorTerceros,
+  membresias:         ImportadorMembresia,
+  cargos:             ImportadorCargos,
+  areas_trabajo:      ImportadorAreasTrabajo,
+  equipos_trabajo:    ImportadorEquiposTrabajo,
+  categorias_activos: ImportadorCategorias,
+  ubicaciones_activos:ImportadorUbicaciones,
+  estados_activos:    ImportadorEstadosActivos,
+  activos_fijos:      ImportadorActivos,
+  centros_costo:      ImportadorCentrosCosto,
+  comprobantes:       ImportadorComprobantes,
+  movicont:           ImportadorMoviCont,
+  bancario:           ImportadorBancario,
+  plantillas:         ImportadorPlantillas,
+  det_plantillas:     ImportadorDetallePlantillas,
+};
 
 export default function ImportarPage() {
-  const [activo, setActivo] = useState('cuentas');
+  const { modulo } = useParams();
+  const item = IMPORTADORES.find(m => m.slug === modulo);
+  const Componente = item ? COMPONENTES[item.slug] : null;
+
+  if (!item || !Componente) {
+    return <Navigate to={`/importar/${IMPORTADORES[0].slug}`} replace />;
+  }
 
   return (
     <MainLayout>
       <TopBar title="Importar datos: Carga de archivos csv" />
       <div className="px-4 pb-4">
-        <div className="card border-0 shadow-sm mb-4">
-          <div className="card-body p-2">
-            <div className="d-flex gap-2 flex-wrap">
-              {MODULOS.map(m => (
-                <button key={m.id}
-                  className={`btn btn-${activo===m.id?m.color:'outline-'+m.color} d-flex align-items-center gap-2`}
-                  onClick={() => setActivo(m.id)}>
-                  <i className={`bi ${m.icon}`}></i>
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {activo === 'cuentas'        && <ImportadorCuentas />}
-        {activo === 'terceros'       && <ImportadorTerceros />}
-        {activo === 'membresias'     && <ImportadorMembresia />}
-        {activo === 'cargos'         && <ImportadorCargos />}
-        {activo === 'areas_trabajo'  && <ImportadorAreasTrabajo />}
-        {activo === 'equipos_trabajo'&& <ImportadorEquiposTrabajo />}
-        {activo === 'categorias_activos' && <ImportadorCategorias />}
-        {activo === 'ubicaciones_activos' && <ImportadorUbicaciones />}
-        {activo === 'estados_activos' && <ImportadorEstadosActivos />}
-        {activo === 'activos_fijos'  && <ImportadorActivos />}        {activo === 'centros_costo'  && <ImportadorCentrosCosto />}
-        {activo === 'comprobantes'   && <ImportadorComprobantes />}
-        {activo === 'movicont'       && <ImportadorMoviCont />}
-        {activo === 'bancario'       && <ImportadorBancario />}
-        {activo === 'plantillas'     && <ImportadorPlantillas />}
-        {activo === 'det_plantillas' && <ImportadorDetallePlantillas />}
+        <Componente />
       </div>
     </MainLayout>
   );

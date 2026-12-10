@@ -94,7 +94,8 @@ function AppRoutes() {
       <Route path="/comprobantes"      element={<PrivateRoute><ComprobantesPage /></PrivateRoute>} />
       <Route path="/plantillas"        element={<PrivateRoute><PlantillasPage /></PrivateRoute>} />
       <Route path="/asientos/plantilla" element={<PrivateRoute><AsientoConPlantilla /></PrivateRoute>} />
-      <Route path="/importar"       element={<PrivateRoute><ImportarPage /></PrivateRoute>} />
+      <Route path="/importar"          element={<PrivateRoute><Navigate to="/importar/categorias_activos" replace /></PrivateRoute>} />
+      <Route path="/importar/:modulo"  element={<PrivateRoute><ImportarPage /></PrivateRoute>} />
       <Route path="/procesos/bloquear-fecha"      element={<PrivateRoute><BloquearFechaPage /></PrivateRoute>} />
       <Route path="/procesos/cierre-periodo"      element={<PrivateRoute><Navigate to="/dashboard" replace /></PrivateRoute>} />
       <Route path="/procesos/generar-balance"     element={<PrivateRoute><Navigate to="/dashboard" replace /></PrivateRoute>} />

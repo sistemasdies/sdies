@@ -329,7 +329,7 @@ const CheckTodos = ({ total, marcados, onChange, titulo }) => {
 
 // Monto editable: al salir del campo se confirma el nuevo valor. El padre
 // divide la línea en dos (valor nuevo + resto), conservando el total del grupo.
-const MontoEditable = ({ valor, tipo, onCommit, disabled }) => {
+const MontoEditable = ({ valor, tipo, onCommit, disabled, title }) => {
   const [editando, setEditando] = useState(false);
   const [texto, setTexto] = useState('');
   const cancelar = useRef(false);
@@ -355,7 +355,7 @@ const MontoEditable = ({ valor, tipo, onCommit, disabled }) => {
         style={{ width: 125 }}
         value={editando ? texto : formatMoney(valor)}
         disabled={disabled}
-        title="Editar monto: al salir se divide esta línea en dos y se conserva el total del movimiento"
+        title={title || 'Editar monto: al salir se divide esta línea en dos y se conserva el total del movimiento'}
         onFocus={(e) => {
           setEditando(true);
           setTexto(String(valor));
@@ -1359,18 +1359,6 @@ export default function ImportadorBancario() {
     }
   };
 
-  const reiniciar = () => {
-    // Evita que el flush al desmontar vuelva a crear el borrador que se borra.
-    borradorFinalizado.current = true;
-    if (borradorId) {
-      deleteBorrador(borradorId).catch(() => {});
-      setBorradoresPendientes(x => x.filter(d => d.id !== borradorId));
-    }
-    limpiarTrabajo();
-    setCuentaBanco(''); setComprobante('');
-    setBorradorId(null); setGuardadoEn(null); setPeriodo(''); setBloqueadoPor('');
-  };
-
   const descartarBorrador = async () => {
     if (!window.confirm('¿Eliminar definitivamente el borrador? Se perderán los movimientos y el avance de esta importación.')) return;
     // Se marca antes de borrar para que el flush al salir no lo recree.
@@ -1539,40 +1527,124 @@ export default function ImportadorBancario() {
     toast.success(`Copiado a ${destino.length} fila${destino.length !== 1 ? 's' : ''}`);
   };
 
-  // Divide la línea editada en dos: el valor nuevo y el resto de esa misma
-  // línea. Las demás líneas del grupo no se tocan, así que cada edición añade
-  // un renglón y la suma de todos siempre equivale al total original.
+  // ── Partición de movimientos (resto automático) ────────────────────────────
+  // Cada movimiento original es un grupo. La última parte del grupo es el
+  // "resto": se recalcula para que la suma de las partes siempre equivalga al
+  // total original. Editar una parte fija ajusta el resto; editar el resto (o
+  // una fila sin dividir) lo divide y agrega un concepto.
+  const gruposInfo = useMemo(() => {
+    const map = new Map();
+    filas.forEach((f, i) => {
+      if (!f || Array.isArray(f) || !f.tipo) return;
+      const g = f.grupo || `g${i}`;
+      if (!map.has(g)) map.set(g, []);
+      map.get(g).push(i);
+    });
+    return map;
+  }, [filas]);
+
+  const hermanosDe = (i) => {
+    const f = filas[i];
+    if (!f || !f.tipo) return [];
+    return gruposInfo.get(f.grupo || `g${i}`) || [];
+  };
+
+  const redondear = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
   const cambiarMonto = (i, nuevo) => {
     const f = filas[i];
     if (!f || !f.tipo) return;
     const grupo = f.grupo || `g${i}`;
-    const montoActual = Math.round((Number(f.monto) || 0) * 100) / 100;
-    const total = f.grupoTotal != null ? Number(f.grupoTotal) : montoActual;
-    const valor = Math.round(nuevo * 100) / 100;
+    const montoActual = redondear(f.monto);
+    const total = f.grupoTotal != null ? redondear(f.grupoTotal) : montoActual;
+    const valor = redondear(nuevo);
 
     if (Math.abs(valor - montoActual) < 0.005) return;   // sin cambio
 
-    if (valor <= 0 || valor >= montoActual) {
-      toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(montoActual)}`);
+    const hermanos = hermanosDe(i);
+    const esResto = hermanos.length > 0 && hermanos[hermanos.length - 1] === i;
+
+    // Caso 1: fila sin dividir, o edición del "resto" → dividir (nuevo concepto).
+    if (hermanos.length <= 1 || esResto) {
+      if (valor <= 0 || valor >= montoActual) {
+        toast.error(`El monto debe ser mayor que 0 y menor que ${formatMoney(montoActual)}`);
+        return;
+      }
+      const resto = redondear(montoActual - valor);
+      const original = { ...f, monto: valor, grupo, grupoTotal: total, dividido: true };
+      const nueva = { ...f, monto: resto, grupo, grupoTotal: total, dividido: true };
+      const selNueva = { ...(seleccion[i] || {}) };
+      setFilas(prev => { const c = [...prev]; c[i] = original; c.splice(i + 1, 0, nueva); return c; });
+      setSeleccion(prev => { const c = [...prev]; c.splice(i + 1, 0, selNueva); return c; });
+      toast.success(`Línea dividida: ${formatMoney(valor)} + ${formatMoney(resto)} — total ${formatMoney(total)}`);
       return;
     }
 
-    const resto = Math.round((montoActual - valor) * 100) / 100;
-    const original = { ...f, monto: valor, grupo, grupoTotal: total, dividido: true };
-    const nueva = { ...f, monto: resto, grupo, grupoTotal: total, dividido: true };
-    const selNueva = { ...(seleccion[i] || {}) };
-    setFilas(prev => {
-      const copia = [...prev];
-      copia[i] = original;
-      copia.splice(i + 1, 0, nueva);
-      return copia;
-    });
-    setSeleccion(prev => {
-      const copia = [...prev];
-      copia.splice(i + 1, 0, selNueva);
-      return copia;
-    });
-    toast.success(`Línea dividida: ${formatMoney(valor)} + ${formatMoney(resto)} — total ${formatMoney(total)}`);
+    // Caso 2: edición de una parte fija → el resto absorbe la diferencia.
+    const restoIdx = hermanos[hermanos.length - 1];
+    const restoMonto = redondear(filas[restoIdx].monto);
+    const nuevoResto = redondear(restoMonto - (valor - montoActual));
+    if (valor <= 0) { toast.error('El monto debe ser mayor que 0'); return; }
+    if (nuevoResto <= 0) {
+      toast.error(`El resto quedaría en ${formatMoney(nuevoResto)}. Máximo para esta parte: ${formatMoney(montoActual + restoMonto)}.`);
+      return;
+    }
+    setFilas(prev => prev.map((x, idx) => {
+      if (idx === i) return { ...x, monto: valor, grupo, grupoTotal: total, dividido: true };
+      if (idx === restoIdx) return { ...x, monto: nuevoResto, grupo, grupoTotal: total, dividido: true };
+      return x;
+    }));
+    toast.success(`Parte ajustada a ${formatMoney(valor)} — resto ${formatMoney(nuevoResto)}`);
+  };
+
+  // Elimina una parte y reintegra su valor al resto. Si queda una sola parte,
+  // se restaura la transacción original.
+  const quitarParte = (i) => {
+    const f = filas[i];
+    if (!f || !f.tipo) return;
+    const grupo = f.grupo || `g${i}`;
+    const hermanos = hermanosDe(i);
+    if (hermanos.length <= 1) return;
+    const total = f.grupoTotal != null ? redondear(f.grupoTotal) : redondear(f.monto);
+    const montoBorrado = redondear(f.monto);
+    const nuevoUltimo = hermanos.filter(x => x !== i).pop();
+    const quedaUno = hermanos.length === 2;
+
+    setFilas(prev => prev
+      .map((x, idx) => {
+        if (idx === i) return null;
+        if (idx === nuevoUltimo) {
+          return { ...x, monto: quedaUno ? total : redondear(x.monto + montoBorrado),
+                   grupo, grupoTotal: total, dividido: !quedaUno };
+        }
+        return x;
+      })
+      .filter(x => x !== null));
+    setSeleccion(prev => prev.filter((_, idx) => idx !== i));
+    toast.success(quedaUno
+      ? 'Concepto eliminado — se restauró la transacción original'
+      : 'Concepto eliminado y reintegrado al resto');
+  };
+
+  // Colapsa todas las partes de un grupo en la transacción original.
+  const deshacerDivision = (i) => {
+    const f = filas[i];
+    if (!f || !f.tipo) return;
+    const grupo = f.grupo || `g${i}`;
+    const hermanos = hermanosDe(i);
+    if (hermanos.length <= 1) return;
+    const total = f.grupoTotal != null ? redondear(f.grupoTotal) : redondear(f.monto);
+    const conservar = hermanos[0];
+    const eliminar = new Set(hermanos.slice(1));
+    setFilas(prev => prev
+      .map((x, idx) => {
+        if (idx === conservar) return { ...x, monto: total, grupo, grupoTotal: total, dividido: false };
+        if (eliminar.has(idx)) return null;
+        return x;
+      })
+      .filter(x => x !== null));
+    setSeleccion(prev => prev.filter((_, idx) => !eliminar.has(idx)));
+    toast.success('División deshecha — se restauró el movimiento original');
   };
 
   // Cantidad de movimientos originales (los divididos cuentan como uno).
@@ -1883,6 +1955,9 @@ export default function ImportadorBancario() {
                   {indicesOrdenados.map(i => {
                     const f = filas[i];
                     const s = seleccion[i] || {};
+                    const hermanos = gruposInfo.get(f.grupo || `g${i}`) || [];
+                    const dividido = hermanos.length > 1;
+                    const esResto = dividido && hermanos[hermanos.length - 1] === i;
                     const infoExtra = Object.entries(f.extra)
                       .map(([k, v]) => `${k}: ${v}`)
                       .filter(Boolean).join('\n');
@@ -1897,16 +1972,38 @@ export default function ImportadorBancario() {
                           )}
                         </td>
                         <td className="small text-end text-nowrap">{f.numero_transaccion}</td>
-                        <td className="small text-end" style={{ minWidth: 175 }}>
-                          {f.tipo
-                            ? <MontoEditable valor={f.monto} tipo={f.tipo}
-                                onCommit={(v) => cambiarMonto(i, v)} />
-                            : '—'}
-                          {f.dividido && (
-                            <div className="text-muted" style={{ fontSize: 10 }}>
-                              total {formatMoney(f.grupoTotal)}
-                            </div>
-                          )}
+                        <td className="small text-end" style={{ minWidth: 200 }}>
+                          {f.tipo ? (
+                            <>
+                              <div className="d-flex align-items-center justify-content-end gap-1">
+                                {dividido && (
+                                  <button type="button" className="btn btn-sm p-0 text-danger"
+                                    title="Quitar concepto (su valor vuelve al resto)"
+                                    onClick={() => quitarParte(i)}>
+                                    <i className="bi bi-x-circle"></i>
+                                  </button>
+                                )}
+                                <MontoEditable valor={f.monto} tipo={f.tipo}
+                                  title={dividido && !esResto
+                                    ? 'Editar monto: esta parte se ajusta y el resto se recalcula'
+                                    : 'Editar monto: al salir se divide este renglón (agrega un concepto)'}
+                                  onCommit={(v) => cambiarMonto(i, v)} />
+                              </div>
+                              {dividido && (
+                                <div className="d-flex align-items-center justify-content-end gap-1 text-muted" style={{ fontSize: 10 }}>
+                                  {esResto && <span className="badge bg-secondary-subtle text-secondary">resto</span>}
+                                  <span>total {formatMoney(f.grupoTotal)}</span>
+                                  {esResto && (
+                                    <button type="button" className="btn btn-link btn-sm p-0 ms-1"
+                                      title="Deshacer división (restaurar el movimiento original)"
+                                      onClick={() => deshacerDivision(i)}>
+                                      <i className="bi bi-arrow-counterclockwise"></i> Deshacer
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          ) : '—'}
                         </td>
                         <td style={{ minWidth: 220 }}>
                           <div className="d-flex align-items-center gap-1">
@@ -1997,13 +2094,10 @@ export default function ImportadorBancario() {
               <i className="bi bi-keyboard me-1"></i>
               <kbd>Enter</kbd> avanza al siguiente campo · <kbd>↑</kbd>/<kbd>↓</kbd> cambia de fila ·
               {' '}<kbd>Ctrl</kbd>+<kbd>D</kbd> copia el valor de Tercero, Cuenta o C. Costo hacia abajo en la lista visible.
-              {' '}<kbd>Enter</kbd> al editar un monto divide el movimiento en dos líneas que suman el total.
+              {' '}<kbd>Enter</kbd> al editar un monto: divide el renglón o ajusta la parte (el resto se recalcula).
             </div>
 
-            <div className="d-flex justify-content-between mt-3">
-              <button className="btn btn-outline-secondary" onClick={reiniciar}>
-                <i className="bi bi-arrow-left me-1"></i>Volver
-              </button>
+            <div className="d-flex justify-content-end mt-3">
               <button className="btn btn-success px-4" disabled={pendientes() > 0}
                 onClick={() => { guardarAprendizaje(); setPaso(3); }}>
                 <i className="bi bi-arrow-right me-1"></i>Generar salida ({pendientes() === 0 ? 'listo' : `${pendientes()} pendientes`})

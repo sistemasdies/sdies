@@ -336,14 +336,15 @@ export default function AgendaPage() {
   const nombreArea = (cod) => areas.find(a => a.codigo_area === cod)?.nombre_area || cod;
   const nombreCong = (cod) => congregaciones.find(c => c.codigo === cod)?.nombre || cod;
 
-  const chip = (ev, extraCls = '') => (
+  const chip = (ev, extraCls = '', wrap = false) => (
     <div key={ev.id}
       draggable={canMover}
       onDragStart={(e) => onDragStart(e, ev)}
       onClick={(e) => { e.stopPropagation(); abrirEditar(ev); }}
       title={`${fmtHora(ev.hora)} · ${ev.descripcion} · ${ev.area_nombre || nombreArea(ev.area)} · ${ev.congregacion_nombre || nombreCong(ev.congregacion)}`}
-      className={`text-white small rounded px-1 mb-1 text-truncate ${extraCls}`}
-      style={{ background: ev.tipo_evento_color || colorTipo(ev.tipo_evento), cursor: 'pointer', maxWidth: '100%', lineHeight: 1.3 }}>
+      className={`text-white small rounded px-1 mb-1 ${wrap ? '' : 'text-truncate'} ${extraCls}`}
+      style={{ background: ev.tipo_evento_color || colorTipo(ev.tipo_evento), cursor: 'pointer', maxWidth: '100%', lineHeight: 1.3,
+               ...(wrap ? { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } : {}) }}>
       <i className={`bi ${ev.tipo_evento_icono || iconoTipo(ev.tipo_evento)} me-1`}></i>
       <span className="fw-semibold">{fmtHora(ev.hora)}</span> {ev.descripcion}
     </div>
@@ -361,7 +362,7 @@ export default function AgendaPage() {
         onDrop={(e) => canMover && onDrop(e, key)}
         onClick={() => { setFecha(d); setVista('dia'); }}
         className={`border p-1 position-relative ${fuera ? 'bg-light text-muted' : ''}`}
-        style={{ minHeight: 92, cursor: 'pointer', flex: '1 0 14.28%' }}>
+        style={{ minHeight: 92, minWidth: 0, cursor: 'pointer', flex: '1 0 14.28%' }}>
         <div className="d-flex justify-content-between align-items-center">
           <span className={`fw-semibold small rounded-circle text-center ${esHoy ? 'bg-success text-white' : ''}`}
             style={{ width: 22, height: 22, lineHeight: '22px' }}>{d.getDate()}</span>
@@ -374,7 +375,7 @@ export default function AgendaPage() {
             </button>
           )}
         </div>
-        {lista.slice(0, 3).map(ev => chip(ev))}
+        {lista.slice(0, 3).map(ev => chip(ev, '', true))}
         {lista.length > 3 && <div className="small text-muted">+{lista.length - 3} más</div>}
       </div>
     );

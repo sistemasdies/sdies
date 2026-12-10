@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { IMPORTADORES } from '../../pages/Importar/importadores';
 
 const MENU = [
   { to: '/dashboard',           icon: 'bi-speedometer2',        label: 'Dashboard',               mod: null },
@@ -40,10 +41,23 @@ const GRUPOS = [
       { to: '/procesos/generar-presupuesto', icon: 'bi-journal-check', label: 'Generar Presupuesto', mod: 'generar_presupuesto' },
       { to: '/procesos/correccion-datos',  icon: 'bi-tools',          label: 'Corrección de Datos', mod: 'correccion_datos' },
       { to: '/procesos/copia-seguridad',   icon: 'bi-database-down',  label: 'Copia de Seguridad',  soloStaff: true },
-      { to: '/importar',                   icon: 'bi-cloud-upload',   label: 'Importar datos',     mod: 'importar' },
       { to: '/procesos/exportar-datos',    icon: 'bi-cloud-download', label: 'Exportar datos',     mod: 'exportar' },
       { to: '/auditoria',                  icon: 'bi-shield-check',   label: 'Logs de Auditoría', soloStaff: true },
     ],
+  },
+  {
+    key: 'importar',
+    icon: 'bi-cloud-upload',
+    label: 'Importar datos',
+    mod: 'importar',
+    requerir_hijos: true,
+    base: '/importar',
+    hijos: IMPORTADORES.map(m => ({
+      to: `/importar/${m.slug}`,
+      icon: m.icon,
+      label: m.label,
+      mod: 'importar',
+    })),
   },
   {
     key: 'secretaria',
@@ -120,7 +134,12 @@ export default function Sidebar({ onToggle }) {
   const location = useLocation();
   const [abiertos, setAbiertos] = useState(() => {
     const inc = {};
-    GRUPOS.forEach(g => { if (g.hijos?.some(h => location.pathname.startsWith(h.to))) inc[g.key] = true; });
+    GRUPOS.forEach(g => {
+      const abre = g.base
+        ? location.pathname.startsWith(g.base)
+        : (g.hijos?.some(h => location.pathname.startsWith(h.to)));
+      if (abre) inc[g.key] = true;
+    });
     return inc;
   });
 
@@ -185,7 +204,9 @@ export default function Sidebar({ onToggle }) {
             : (g.requerir_hijos ? hijosVisibles.length > 0 : true);
           if (!visible) return null;
           const abierto = abiertos[g.key];
-          const activo = hijosVisibles.some(h => location.pathname.startsWith(h.to));
+          const activo = g.base
+            ? location.pathname.startsWith(g.base)
+            : hijosVisibles.some(h => location.pathname.startsWith(h.to));
           return (
             <div key={g.key}>
               <button
