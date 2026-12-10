@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     'apps.congregacion',
     'apps.organizacion',
     'apps.actas',
+    'apps.agenda',
 ]
 
 MIDDLEWARE = [

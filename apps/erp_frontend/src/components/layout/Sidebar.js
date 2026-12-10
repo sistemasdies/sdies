@@ -77,6 +77,17 @@ const GRUPOS = [
     ],
   },
   {
+    key: 'agenda',
+    icon: 'bi-calendar3',
+    label: 'Agenda',
+    mod: null,
+    requerir_hijos: true,
+    hijos: [
+      { to: '/agenda', icon: 'bi-calendar3', label: 'Calendario', mod: 'agenda' },
+      { to: '/agenda/tipos-evento', icon: 'bi-tags', label: 'Tipos de Evento', mod: 'tipos_evento' },
+    ],
+  },
+  {
     key: 'actividades',
     icon: 'bi-calendar-event',
     label: 'Actividades',
@@ -95,7 +106,8 @@ const GRUPOS = [
     mod: null,
     requerir_hijos: true,
     hijos: [
-      { to: '/configuracion/datos-generales', icon: 'bi-building-gear', label: 'Datos Generales', mod: 'datos_generales' },
+      { to: '/configuracion/datos-generales', icon: 'bi-building-gear', label: '1. Datos Generales', mod: 'datos_generales' },
+      { to: '/configuracion/controles',       icon: 'bi-sliders2',      label: '2. Controles',      mod: 'controles' },
       { to: '/configuracion/idiomas',          icon: 'bi-translate',      label: 'Idiomas',         mod: 'idiomas' },
       { to: '/roles',                         icon: 'bi-shield',        label: 'Roles',           mod: 'roles' },
       { to: '/usuarios',                      icon: 'bi-person-gear',   label: 'Usuarios',        mod: 'usuarios' },

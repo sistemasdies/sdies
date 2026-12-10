@@ -28,6 +28,7 @@ import CopiaSeguridadPage from './pages/Procesos/CopiaSeguridadPage';
 import ExportarDatosPage  from './pages/Procesos/ExportarDatosPage';
 import CorreccionDatosPage from './pages/Procesos/CorreccionDatosPage';
 import DatosGeneralesPage from './pages/Configuracion/DatosGeneralesPage';
+import ControlesPage from './pages/Configuracion/ControlesPage';
 import IdiomasPage      from './pages/Idiomas/IdiomasPage';
 import GenerarPresupuestoPage from './pages/Presupuesto/GenerarPresupuestoPage';
 import PresupuestoVsRealPage from './pages/Presupuesto/PresupuestoVsRealPage';
@@ -52,6 +53,8 @@ import ActasPage from './pages/Actas/ActasPage';
 import ActaFormPage from './pages/Actas/ActaFormPage';
 import ActaViewPage from './pages/Actas/ActaViewPage';
 import FirmaPublicaPage from './pages/Actas/FirmaPublicaPage';
+import AgendaPage from './pages/Agenda/AgendaPage';
+import TiposEventoPage from './pages/Agenda/TiposEventoPage';
 
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth();
@@ -102,6 +105,7 @@ function AppRoutes() {
       <Route path="/procesos/exportar-datos"      element={<PrivateRoute><ExportarDatosPage /></PrivateRoute>} />
 <Route path="/auditoria"                    element={<PrivateRoute><AuditoriaPage /></PrivateRoute>} />
       <Route path="/configuracion/datos-generales" element={<PrivateRoute><DatosGeneralesPage /></PrivateRoute>} />
+      <Route path="/configuracion/controles"        element={<PrivateRoute><ControlesPage /></PrivateRoute>} />
       <Route path="/configuracion/idiomas"        element={<PrivateRoute><IdiomasPage /></PrivateRoute>} />
       <Route path="/secretaria/membresia"        element={<PrivateRoute><MembresiaPage /></PrivateRoute>} />
       <Route path="/secretaria/congregaciones"   element={<PrivateRoute><CongregacionesPage /></PrivateRoute>} />
@@ -122,6 +126,8 @@ function AppRoutes() {
       <Route path="/actividades/asistencia"       element={<PrivateRoute><AsistenciaPage /></PrivateRoute>} />
       <Route path="/actividades/acontecimientos"  element={<PrivateRoute><AcontecimientosPage /></PrivateRoute>} />
       <Route path="/actividades/visitacion"       element={<PrivateRoute><VisitacionPage /></PrivateRoute>} />
+      <Route path="/agenda"                 element={<PrivateRoute><AgendaPage /></PrivateRoute>} />
+      <Route path="/agenda/tipos-evento"    element={<PrivateRoute><TiposEventoPage /></PrivateRoute>} />
       <Route path="/informes/auxiliares"          element={<PrivateRoute><AuxiliaresPage /></PrivateRoute>} />
       <Route path="/informes/comparativo-meses"   element={<PrivateRoute><ComparativoMesesPage /></PrivateRoute>} />
       <Route path="/informes/balances"            element={<PrivateRoute><Navigate to="/dashboard" replace /></PrivateRoute>} />

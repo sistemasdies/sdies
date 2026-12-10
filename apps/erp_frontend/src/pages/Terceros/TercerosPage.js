@@ -4,6 +4,7 @@ import TopBar from '../../components/layout/TopBar';
 import PageHeader from '../../components/common/PageHeader';
 import Spinner from '../../components/common/Spinner';
 import { getTerceros, createTercero, updateTercero, deleteTercero, exportarTerceros, siguienteCedula } from '../../api/terceros';
+import { getControles } from '../../api/controles';
 import toast from 'react-hot-toast';
 import { usePerm } from '../../hooks/usePerm';
 
@@ -38,6 +39,14 @@ export default function TercerosPage() {
   const [form,     setForm]     = useState(FORM_VACIO);
   const [editando, setEditando] = useState(null);
   const [orden,    setOrden]    = useState(null);
+  const [codigoEditable, setCodigoEditable] = useState(false);
+
+  // Carga el control global "código de tercero editable".
+  useEffect(() => {
+    getControles()
+      .then(r => setCodigoEditable(!!r.data?.codigo_tercero_editable))
+      .catch(() => {});
+  }, []);
 
   const cargar = useCallback(() => {
     setLoading(true);
@@ -69,7 +78,21 @@ export default function TercerosPage() {
     }
   };
 
-  const abrirNuevo = () => { setEditando(null); setForm(FORM_VACIO); setModal(true); };
+  const abrirNuevo = async () => {
+    setEditando(null);
+    const nuevo = { ...FORM_VACIO };
+    if (!codigoEditable) {
+      // Código automático: se genera el consecutivo para evitar huecos.
+      try {
+        const r = await siguienteCedula();
+        nuevo.cedula = r.data.siguiente_cedula;
+      } catch {
+        toast.error('No se pudo generar el Código');
+      }
+    }
+    setForm(nuevo);
+    setModal(true);
+  };
 
   const abrirEditar = (t) => {
     setEditando(t);
@@ -260,7 +283,7 @@ export default function TercerosPage() {
                     <div className="col-md-3">
                       <label className="form-label small fw-semibold">
                         Código *
-                        {!editando && (
+                        {!editando && codigoEditable && (
                           <button type="button" className="btn btn-outline-success btn-sm ms-2" onClick={generarCodigo}>
                             <i className="bi bi-magic me-1"></i>Generar nuevo código
                           </button>
@@ -268,6 +291,7 @@ export default function TercerosPage() {
                       </label>
                       <input className="form-control" value={sf('cedula')} required
                         disabled={!!editando}
+                        readOnly={!editando && !codigoEditable}
                         onChange={e => setForm({...form, cedula: e.target.value})} />
                     </div>
                     <div className="col-md-2">

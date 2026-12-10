@@ -18,6 +18,7 @@ const MODULE_MAP = {
   '/procesos/exportar-datos': 'exportar',
   '/procesos/correccion-datos': 'correccion_datos',
   '/configuracion/datos-generales': 'datos_generales',
+  '/configuracion/controles': 'controles',
   '/configuracion/idiomas': 'idiomas',
   '/usuarios':            'usuarios',
   '/roles':               'roles',
@@ -31,6 +32,8 @@ const MODULE_MAP = {
   '/activos/estados':          'activos',
   '/activos/activos':          'activos',
   '/vista-rapida':            'vista_rapida',
+  '/agenda':                  'agenda',
+  '/agenda/tipos-evento':     'tipos_evento',
 };
 
 export function usePerm(pathname) {

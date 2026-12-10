@@ -1,0 +1,1078 @@
+import { useEffect, useState, useCallback, useMemo } from 'react';
+import MainLayout from '../../components/layout/MainLayout';
+import TopBar from '../../components/layout/TopBar';
+import PageHeader from '../../components/common/PageHeader';
+import Spinner from '../../components/common/Spinner';
+import EmptyState from '../../components/common/EmptyState';
+import SelectorAreaTrabajo from '../../components/common/SelectorAreaTrabajo';
+import SelectorCongregacion from '../../components/common/SelectorCongregacion';
+import { usePerm } from '../../hooks/usePerm';
+import { useAuth } from '../../context/AuthContext';
+import { formatDate } from '../../utils/formato';
+import {
+  getEventosRango, createEvento, updateEvento, deleteEvento, moverEvento,
+  getTiposEvento, duplicarEvento,
+} from '../../api/agenda';
+import { getAreasTrabajo } from '../../api/areasTrabajo';
+import { getCongregaciones } from '../../api/congregaciones';
+import toast from 'react-hot-toast';
+
+const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+const MESES_CORTOS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
+  'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const DIAS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const addMonths = (d, n) => new Date(d.getFullYear(), d.getMonth() + n, 1);
+const addYears = (d, n) => new Date(d.getFullYear() + n, d.getMonth(), 1);
+const inicioSemana = (d) => addDays(d, -((d.getDay() + 6) % 7)); // lunes
+const fmtHora = (h) => (h || '').slice(0, 5);
+const mismoDia = (a, b) => a.getFullYear() === b.getFullYear()
+  && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+function celdasMes(anio, mes) {
+  const primero = new Date(anio, mes, 1);
+  const ultimo = new Date(anio, mes + 1, 0);
+  const inicio = inicioSemana(primero);
+  const fin = addDays(ultimo, 6 - ((ultimo.getDay() + 6) % 7));
+  const celdas = [];
+  let d = inicio;
+  while (d <= fin) { celdas.push(d); d = addDays(d, 1); }
+  return celdas;
+}
+
+// Cuadrícula fija de 6 semanas (42 días) para que el modal de duplicar
+// mantenga siempre el mismo tamaño independientemente del mes.
+function celdasMesFijo(anio, mes) {
+  const inicio = inicioSemana(new Date(anio, mes, 1));
+  return Array.from({ length: 42 }, (_, i) => addDays(inicio, i));
+}
+
+function rangoVista(vista, fecha) {
+  const y = fecha.getFullYear();
+  const m = fecha.getMonth();
+  if (vista === 'anio') return { desde: iso(new Date(y, 0, 1)), hasta: iso(new Date(y, 11, 31)) };
+  if (vista === 'mes') return { desde: iso(new Date(y, m, 1)), hasta: iso(new Date(y, m + 1, 0)) };
+  if (vista === 'semana') {
+    const s = inicioSemana(fecha);
+    return { desde: iso(s), hasta: iso(addDays(s, 6)) };
+  }
+  return { desde: iso(fecha), hasta: iso(fecha) };
+}
+
+const FORM_VACIO = {
+  fecha: '', hora: '09:00', tipo_evento: '', area: '', congregacion: '',
+  descripcion: '', comentarios: '',
+  repetir: false,
+  recurrencia: REC_VACIO(),
+};
+
+function REC_VACIO() {
+  return {
+    tipo: 'semanal', intervalo: 1, dias_semana: [], dia_mes: 15,
+    ordinales: [], dia_semana: 0, fin_tipo: 'ocurrencias', n: 12, hasta: '',
+  };
+}
+
+const DIAS_SEMANA = [
+  { v: 0, l: 'Lun' }, { v: 1, l: 'Mar' }, { v: 2, l: 'Mié' },
+  { v: 3, l: 'Jue' }, { v: 4, l: 'Vie' }, { v: 5, l: 'Sáb' }, { v: 6, l: 'Dom' },
+];
+const ORDINALES = [
+  { v: 1, l: '1º' }, { v: 2, l: '2º' }, { v: 3, l: '3º' },
+  { v: 4, l: '4º' }, { v: 5, l: 'Último' },
+];
+
+const hoyISO = () => iso(new Date());
+
+export default function AgendaPage() {
+  const { canEnter, canAdd, canEdit, canDel } = usePerm(window.location.pathname);
+  const { hasModulePermission } = useAuth();
+  const canMover = hasModulePermission('agenda', 'cambiar_fecha');
+
+  const [vista, setVista] = useState('mes');        // anio | mes | semana | dia
+  const [modo, setModo] = useState('calendario');    // calendario | listado
+  const [fecha, setFecha] = useState(() => new Date());
+  const [eventos, setEventos] = useState([]);
+  const [tipos, setTipos] = useState([]);
+  const [areas, setAreas] = useState([]);
+  const [congregaciones, setCongregaciones] = useState([]);
+  const [filtroTipo, setFiltroTipo] = useState('');
+  const [filtroArea, setFiltroArea] = useState('');
+  const [filtroCong, setFiltroCong] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const [modal, setModal] = useState(false);
+  const [form, setForm] = useState(FORM_VACIO);
+  const [editando, setEditando] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [selectorArea, setSelectorArea] = useState(false);
+  const [selectorCong, setSelectorCong] = useState(false);
+  const [arrastrando, setArrastrando] = useState(null);
+  const [dup, setDup] = useState({ open: false, evento: null, mes: new Date(), sel: [] });
+
+  // Catálogos
+  useEffect(() => {
+    getTiposEvento({ page_size: 1000 })
+      .then(r => setTipos(r.data.results || r.data || []))
+      .catch(() => {});
+    getAreasTrabajo({ page_size: 10000 })
+      .then(r => setAreas(r.data.results || r.data || []))
+      .catch(() => {});
+    getCongregaciones({ page_size: 10000 })
+      .then(r => setCongregaciones(r.data.results || r.data || []))
+      .catch(() => {});
+  }, []);
+
+  const cargarEventos = useCallback(() => {
+    const { desde, hasta } = rangoVista(vista, fecha);
+    const params = { desde, hasta };
+    if (filtroTipo) params.tipo_evento = filtroTipo;
+    if (filtroArea) params.area = filtroArea;
+    if (filtroCong) params.congregacion = filtroCong;
+    setLoading(true);
+    getEventosRango(params)
+      .then(r => setEventos(r.data || []))
+      .catch(() => toast.error('No se pudieron cargar los eventos'))
+      .finally(() => setLoading(false));
+  }, [vista, fecha, filtroTipo, filtroArea, filtroCong]);
+
+  useEffect(() => { cargarEventos(); }, [cargarEventos]);
+
+  const porDia = useMemo(() => {
+    const m = {};
+    eventos.forEach(ev => { (m[ev.fecha] = m[ev.fecha] || []).push(ev); });
+    Object.values(m).forEach(a => a.sort((x, y) => (x.hora || '').localeCompare(y.hora || '')));
+    return m;
+  }, [eventos]);
+
+  // ── Navegación ──────────────────────────────────────────────────────────
+  const anterior = () => {
+    if (vista === 'anio') setFecha(addYears(fecha, -1));
+    else if (vista === 'mes') setFecha(addMonths(fecha, -1));
+    else if (vista === 'semana') setFecha(addDays(fecha, -7));
+    else setFecha(addDays(fecha, -1));
+  };
+  const siguiente = () => {
+    if (vista === 'anio') setFecha(addYears(fecha, 1));
+    else if (vista === 'mes') setFecha(addMonths(fecha, 1));
+    else if (vista === 'semana') setFecha(addDays(fecha, 7));
+    else setFecha(addDays(fecha, 1));
+  };
+  const irHoy = () => setFecha(new Date());
+  const cambiarVista = (v) => { setVista(v); };
+
+  const titulo = () => {
+    const y = fecha.getFullYear();
+    const m = fecha.getMonth();
+    if (vista === 'anio') return `Año ${y}`;
+    if (vista === 'mes') return `${MESES[m]} ${y}`;
+    if (vista === 'semana') {
+      const s = inicioSemana(fecha);
+      return `${MESES_CORTOS[s.getMonth()]} ${s.getDate()} — ${MESES_CORTOS[addDays(s, 6).getMonth()]} ${addDays(s, 6).getDate()} ${addDays(s, 6).getFullYear()}`;
+    }
+    return formatDate(iso(fecha));
+  };
+
+  // ── Formulario ──────────────────────────────────────────────────────────
+  const abrirNuevo = (fechaInicial) => {
+    setEditando(null);
+    setForm({ ...FORM_VACIO, fecha: fechaInicial || hoyISO() });
+    setModal(true);
+  };
+  const abrirEditar = (ev) => {
+    setEditando(ev);
+    setForm({
+      fecha: ev.fecha || '',
+      hora: fmtHora(ev.hora) || '09:00',
+      tipo_evento: ev.tipo_evento || '',
+      area: ev.area || '',
+      congregacion: ev.congregacion || '',
+      descripcion: ev.descripcion || '',
+      comentarios: ev.comentarios || '',
+      repetir: false,
+      recurrencia: REC_VACIO(),
+    });
+    setModal(true);
+  };
+
+  const guardar = async (e) => {
+    e.preventDefault();
+    if (!form.fecha || !form.hora || !form.tipo_evento || !form.area
+      || !form.congregacion || !form.descripcion.trim()) {
+      toast.error('Complete fecha, hora, tipo, área, congregación y descripción.');
+      return;
+    }
+    setSaving(true);
+    const payload = {
+      fecha: form.fecha,
+      hora: form.hora.length === 5 ? `${form.hora}:00` : form.hora,
+      tipo_evento: form.tipo_evento,
+      area: form.area,
+      congregacion: form.congregacion,
+      descripcion: form.descripcion.trim(),
+      comentarios: form.comentarios,
+    };
+
+    // Recurrencia
+    if (form.repetir) {
+      const rec = form.recurrencia;
+      if (rec.tipo === 'semanal' && !rec.dias_semana.length) {
+        toast.error('Seleccione al menos un día de la semana.'); return;
+      }
+      if (rec.tipo === 'nsemana' && !rec.ordinales.length) {
+        toast.error('Seleccione al menos un ordinal (1º, 2º…).'); return;
+      }
+      if (rec.fin_tipo === 'ocurrencias' && !(rec.n > 0)) {
+        toast.error('Indique cuántas ocurrencias generar.'); return;
+      }
+      if (rec.fin_tipo === 'fecha' && !rec.hasta) {
+        toast.error('Indique la fecha fin de la recurrencia.'); return;
+      }
+      const r = { tipo: rec.tipo };
+      if (rec.tipo === 'diaria') r.intervalo = rec.intervalo || 1;
+      if (rec.tipo === 'semanal') r.dias_semana = rec.dias_semana;
+      if (rec.tipo === 'mensual') r.dia_mes = rec.dia_mes;
+      if (rec.tipo === 'nsemana') { r.ordinales = rec.ordinales; r.dia_semana = rec.dia_semana; }
+      r.fin = { tipo: rec.fin_tipo };
+      if (rec.fin_tipo === 'ocurrencias') r.fin.n = rec.n;
+      else r.fin.hasta = rec.hasta;
+      payload.recurrencia = r;
+    }
+
+    try {
+      let r;
+      if (editando) {
+        r = await updateEvento(editando.id, payload);
+      } else {
+        r = await createEvento(payload);
+      }
+      const n = r.data?.recurrencia_creadas;
+      toast.success(n
+        ? `Evento ${editando ? 'actualizado' : 'creado'} · ${n} repetición(es) generada(s)`
+        : `Evento ${editando ? 'actualizado' : 'creado'}`);
+      setModal(false);
+      cargarEventos();
+    } catch (err) {
+      const d = err.response?.data;
+      const msg = d?.detail || d?.congregacion?.[0] || d?.descripcion?.[0] || 'Error al guardar';
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const eliminar = async (ev) => {
+    if (!window.confirm(`¿Eliminar el evento "${ev.descripcion}"?`)) return;
+    try {
+      await deleteEvento(ev.id);
+      toast.success('Evento eliminado');
+      setModal(false);
+      cargarEventos();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'No se pudo eliminar el evento');
+    }
+  };
+
+  // ── Duplicar (copias independientes en fechas elegidas) ─────────────────
+  const abrirDuplicar = (ev) => {
+    setDup({ open: true, evento: ev, mes: parse(ev.fecha), sel: [] });
+  };
+  const toggleDupDia = (d) => {
+    const key = iso(d);
+    setDup(p => ({
+      ...p,
+      sel: p.sel.includes(key) ? p.sel.filter(x => x !== key) : [...p.sel, key],
+    }));
+  };
+  const confirmarDuplicar = async () => {
+    if (!dup.evento || !dup.sel.length) return;
+    try {
+      const r = await duplicarEvento(dup.evento.id, { fechas: dup.sel });
+      toast.success(`${r.data.creados || dup.sel.length} copia(s) creada(s)`);
+      setDup({ open: false, evento: null, mes: new Date(), sel: [] });
+      cargarEventos();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'No se pudo duplicar el evento');
+    }
+  };
+
+  // ── Drag & drop (mover fecha) ───────────────────────────────────────────
+  const onDrop = async (e, fechaISO) => {
+    e.preventDefault();
+    const id = e.dataTransfer.getData('text/plain') || arrastrando;
+    setArrastrando(null);
+    if (!id) return;
+    try {
+      await moverEvento(id, { fecha: fechaISO });
+      toast.success('Evento movido');
+      cargarEventos();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'No se pudo mover el evento');
+    }
+  };
+  const onDragStart = (e, ev) => {
+    e.dataTransfer.setData('text/plain', ev.id);
+    e.dataTransfer.effectAllowed = 'move';
+    setArrastrando(ev.id);
+  };
+
+  const limpiarFiltros = () => {
+    setFiltroTipo(''); setFiltroArea(''); setFiltroCong('');
+  };
+
+  const recargarTipos = () => {
+    getTiposEvento({ page_size: 1000 })
+      .then(r => { setTipos(r.data.results || r.data || []); toast.success('Tipos actualizados'); })
+      .catch(() => toast.error('No se pudieron actualizar los tipos'));
+  };
+
+  // ── Helpers de render ───────────────────────────────────────────────────
+  const colorTipo = (id) => tipos.find(t => t.id === id)?.color || '#0d6efd';
+  const iconoTipo = (id) => tipos.find(t => t.id === id)?.icono || 'bi-dot';
+  const nombreArea = (cod) => areas.find(a => a.codigo_area === cod)?.nombre_area || cod;
+  const nombreCong = (cod) => congregaciones.find(c => c.codigo === cod)?.nombre || cod;
+
+  const chip = (ev, extraCls = '') => (
+    <div key={ev.id}
+      draggable={canMover}
+      onDragStart={(e) => onDragStart(e, ev)}
+      onClick={(e) => { e.stopPropagation(); abrirEditar(ev); }}
+      title={`${fmtHora(ev.hora)} · ${ev.descripcion} · ${ev.area_nombre || nombreArea(ev.area)} · ${ev.congregacion_nombre || nombreCong(ev.congregacion)}`}
+      className={`text-white small rounded px-1 mb-1 text-truncate ${extraCls}`}
+      style={{ background: ev.tipo_evento_color || colorTipo(ev.tipo_evento), cursor: 'pointer', maxWidth: '100%', lineHeight: 1.3 }}>
+      <i className={`bi ${ev.tipo_evento_icono || iconoTipo(ev.tipo_evento)} me-1`}></i>
+      <span className="fw-semibold">{fmtHora(ev.hora)}</span> {ev.descripcion}
+    </div>
+  );
+
+  const celdaDia = (d, eventosDia) => {
+    const key = iso(d);
+    const lista = eventosDia || [];
+    const esHoy = mismoDia(d, new Date());
+    const fuera = d.getMonth() !== fecha.getMonth();
+    return (
+      <div
+        key={key}
+        onDragOver={(e) => canMover && e.preventDefault()}
+        onDrop={(e) => canMover && onDrop(e, key)}
+        onClick={() => { setFecha(d); setVista('dia'); }}
+        className={`border p-1 position-relative ${fuera ? 'bg-light text-muted' : ''}`}
+        style={{ minHeight: 92, cursor: 'pointer', flex: '1 0 14.28%' }}>
+        <div className="d-flex justify-content-between align-items-center">
+          <span className={`fw-semibold small rounded-circle text-center ${esHoy ? 'bg-success text-white' : ''}`}
+            style={{ width: 22, height: 22, lineHeight: '22px' }}>{d.getDate()}</span>
+          {canAdd && (
+            <button type="button" className="btn btn-sm p-0 text-muted"
+              style={{ width: 18, height: 18, lineHeight: '16px', fontSize: 14, opacity: 0.45 }}
+              title="Agregar evento"
+              onClick={(e) => { e.stopPropagation(); abrirNuevo(key); }}>
+              <i className="bi bi-plus-lg"></i>
+            </button>
+          )}
+        </div>
+        {lista.slice(0, 3).map(ev => chip(ev))}
+        {lista.length > 3 && <div className="small text-muted">+{lista.length - 3} más</div>}
+      </div>
+    );
+  };
+
+  if (!canEnter) {
+    return (
+      <MainLayout>
+        <TopBar title="Agenda" />
+        <div className="p-4">
+          <EmptyState icon="bi-shield-lock" title="Sin acceso"
+            subtitle="No tiene permiso para acceder a la agenda." />
+        </div>
+      </MainLayout>
+    );
+  }
+
+  return (
+    <MainLayout>
+      <TopBar title="Agenda" />
+      <div className="p-4">
+        <PageHeader title={<span>Agenda <span className="text-muted fs-6 fw-normal">· {titulo()}</span></span>}
+          subtitle={`${eventos.length} evento(s)`}>
+          <button className="btn btn-success" onClick={() => abrirNuevo()} disabled={!canAdd}>
+            <i className="bi bi-plus-lg me-1"></i>Nuevo evento
+          </button>
+        </PageHeader>
+
+        {/* Barra de controles */}
+        <div className="card border-0 shadow-sm mb-3">
+          <div className="card-body py-2">
+            <div className="row g-2 align-items-center">
+              <div className="col-auto">
+                <div className="btn-group btn-group-sm">
+                  <button className={`btn ${modo === 'calendario' ? 'btn-success' : 'btn-outline-success'}`}
+                    onClick={() => setModo('calendario')}>
+                    <i className="bi bi-calendar3 me-1"></i>Calendario
+                  </button>
+                  <button className={`btn ${modo === 'listado' ? 'btn-success' : 'btn-outline-success'}`}
+                    onClick={() => setModo('listado')}>
+                    <i className="bi bi-list-ul me-1"></i>Listado
+                  </button>
+                </div>
+              </div>
+              <div className="col-auto">
+                <div className="btn-group btn-group-sm">
+                  {[['anio', 'Año'], ['mes', 'Mes'], ['semana', 'Semana'], ['dia', 'Día']].map(([v, l]) => (
+                    <button key={v}
+                      className={`btn ${vista === v ? 'btn-dark' : 'btn-outline-secondary'}`}
+                      onClick={() => cambiarVista(v)}>{l}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="col-auto">
+                <div className="btn-group btn-group-sm">
+                  <button className="btn btn-outline-secondary" onClick={anterior}><i className="bi bi-chevron-left"></i></button>
+                  <button className="btn btn-outline-secondary" onClick={irHoy}>Hoy</button>
+                  <button className="btn btn-outline-secondary" onClick={siguiente}><i className="bi bi-chevron-right"></i></button>
+                </div>
+              </div>
+              <div className="col-auto">
+                <select className="form-select form-select-sm" style={{ width: 'auto' }} title="Escoger año"
+                  value={fecha.getFullYear()}
+                  onChange={e => setFecha(new Date(Number(e.target.value), fecha.getMonth(), 1))}>
+                  {Array.from({ length: 21 }, (_, i) => new Date().getFullYear() - 10 + i).map(a => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="col"></div>
+              <div className="col-auto d-flex gap-2 align-items-center flex-wrap">
+                <select className="form-select form-select-sm" style={{ width: 'auto' }}
+                  value={filtroTipo} onChange={e => setFiltroTipo(e.target.value)}>
+                  <option value="">Tipo: todos</option>
+                  {tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
+                </select>
+                <select className="form-select form-select-sm" style={{ width: 'auto' }}
+                  value={filtroArea} onChange={e => setFiltroArea(e.target.value)}>
+                  <option value="">Área: todas</option>
+                  {areas.map(a => <option key={a.codigo_area} value={a.codigo_area}>{a.nombre_area}</option>)}
+                </select>
+                <select className="form-select form-select-sm" style={{ width: 'auto' }}
+                  value={filtroCong} onChange={e => setFiltroCong(e.target.value)}>
+                  <option value="">Congregación: todas</option>
+                  {congregaciones.map(c => <option key={c.codigo} value={c.codigo}>{c.nombre}</option>)}
+                </select>
+                {(filtroTipo || filtroArea || filtroCong) && (
+                  <button className="btn btn-sm btn-outline-danger" onClick={limpiarFiltros}>
+                    <i className="bi bi-x-lg me-1"></i>Todos
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Leyenda de tipos */}
+            {tipos.length > 0 && (
+              <div className="d-flex flex-wrap gap-2 mt-2 pt-2 border-top">
+                {tipos.map(t => (
+                  <span key={t.id} className="badge" style={{ background: t.color, color: '#fff' }}>
+                    {t.icono && <i className={`bi ${t.icono} me-1`}></i>}{t.nombre}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Cuerpo */}
+        <div className="card border-0 shadow-sm">
+          {loading ? (
+            <div className="card-body"><Spinner /></div>
+          ) : modo === 'listado' ? (
+            <Listado eventos={eventos} onEditar={abrirEditar} canEdit={canEdit} canDel={canDel} eliminar={eliminar} />
+          ) : vista === 'anio' ? (
+            <VistaAnio fecha={fecha} porDia={porDia} abrirNuevo={abrirNuevo} canAdd={canAdd}
+              onEditar={abrirEditar}
+              onVerDia={(d) => { setFecha(d); setVista('dia'); }}
+              onVerMes={(m) => { setFecha(new Date(fecha.getFullYear(), m, 1)); setVista('mes'); }} />
+          ) : vista === 'mes' ? (
+            <VistaMes fecha={fecha} porDia={porDia} celdaDia={celdaDia}
+              onVerSemana={(d) => { setFecha(d); setVista('semana'); }} />
+          ) : vista === 'semana' ? (
+            <VistaSemana fecha={fecha} porDia={porDia} chip={chip} abrirNuevo={abrirNuevo}
+              canAdd={canAdd}
+              onVerDia={(d) => { setFecha(d); setVista('dia'); }}
+              onDrop={onDrop} canMover={canMover} />
+          ) : (
+            <VistaDia fecha={fecha} eventos={porDia[iso(fecha)] || []}
+              abrirNuevo={abrirNuevo} onEditar={abrirEditar} canAdd={canAdd}
+              onDrop={onDrop} canMover={canMover} />
+          )}
+        </div>
+      </div>
+
+      {/* Modal evento */}
+      {modal && (
+        <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.6)', zIndex: 1060 }}
+          onClick={e => { if (e.target === e.currentTarget) setModal(false); }}>
+          <div className="modal-dialog modal-dialog-centered modal-lg">
+            <div className="modal-content shadow">
+              <div className="modal-header bg-success text-white">
+                <h5 className="modal-title">
+                  <i className="bi bi-calendar2-event me-2"></i>
+                  {editando ? 'Editar evento' : 'Nuevo evento'}
+                </h5>
+                <button className="btn-close btn-close-white" onClick={() => setModal(false)}></button>
+              </div>
+              <form onSubmit={guardar}>
+                <div className="modal-body">
+                  <div className="row g-3">
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold">Fecha <span className="text-danger">*</span></label>
+                      <input type="date" className="form-control" required value={form.fecha}
+                        onChange={e => setForm(f => ({ ...f, fecha: e.target.value }))} />
+                    </div>
+                    <div className="col-md-3">
+                      <label className="form-label small fw-semibold">Hora <span className="text-danger">*</span></label>
+                      <input type="time" className="form-control" required value={form.hora}
+                        onChange={e => setForm(f => ({ ...f, hora: e.target.value }))} />
+                    </div>
+                    <div className="col-md-5">
+                      <label className="form-label small fw-semibold">Tipo <span className="text-danger">*</span></label>
+                      <div className="input-group">
+                        <select className="form-select" required value={form.tipo_evento}
+                          onChange={e => setForm(f => ({ ...f, tipo_evento: e.target.value }))}>
+                          <option value="">Seleccione…</option>
+                          {tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
+                        </select>
+                        <button type="button" className="btn btn-outline-secondary" title="Refrescar tipos"
+                          onClick={recargarTipos}>
+                          <i className="bi bi-arrow-clockwise"></i>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label small fw-semibold">Área <span className="text-danger">*</span></label>
+                      <div className="input-group">
+                        <input className="form-control font-monospace" required readOnly value={form.area}
+                          placeholder="Código" />
+                        <button type="button" className="btn btn-outline-success" onClick={() => setSelectorArea(true)}>
+                          <i className="bi bi-search"></i>
+                        </button>
+                      </div>
+                      {form.area && <div className="form-text">{nombreArea(form.area)}</div>}
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label small fw-semibold">Congregación <span className="text-danger">*</span></label>
+                      <div className="input-group">
+                        <input className="form-control font-monospace" required readOnly value={form.congregacion}
+                          placeholder="Código" />
+                        <button type="button" className="btn btn-outline-success" onClick={() => setSelectorCong(true)}>
+                          <i className="bi bi-search"></i>
+                        </button>
+                      </div>
+                      {form.congregacion && <div className="form-text">{nombreCong(form.congregacion)}</div>}
+                    </div>
+                    <div className="col-12">
+                      <label className="form-label small fw-semibold">Descripción <span className="text-danger">*</span></label>
+                      <input className="form-control" maxLength={50} required value={form.descripcion}
+                        placeholder="Ej: Culto de adoración"
+                        onChange={e => setForm(f => ({ ...f, descripcion: e.target.value }))} />
+                    </div>
+                    <div className="col-12">
+                      <label className="form-label small fw-semibold">Comentarios</label>
+                      <textarea className="form-control" rows={2} value={form.comentarios}
+                        placeholder="Comentarios adicionales"
+                        onChange={e => setForm(f => ({ ...f, comentarios: e.target.value }))} />
+                    </div>
+
+                    {/* Recurrencia */}
+                    <div className="col-12">
+                      <div className="form-check">
+                        <input className="form-check-input" type="checkbox" id="repetir"
+                          checked={form.repetir}
+                          onChange={e => setForm(f => ({ ...f, repetir: e.target.checked }))} />
+                        <label className="form-check-label small fw-semibold" htmlFor="repetir">
+                          <i className="bi bi-arrow-repeat me-1"></i>Repetir evento (recurrencia)
+                        </label>
+                      </div>
+                    </div>
+                    {form.repetir && (
+                      <div className="col-12">
+                        <div className="border rounded p-2 bg-light">
+                          <div className="row g-2">
+                            <div className="col-md-4">
+                              <label className="form-label small fw-semibold mb-1">Frecuencia</label>
+                              <select className="form-select form-select-sm" value={form.recurrencia.tipo}
+                                onChange={e => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, tipo: e.target.value } }))}>
+                                <option value="diaria">Diaria</option>
+                                <option value="semanal">Semanal</option>
+                                <option value="mensual">Mensual</option>
+                                <option value="anual">Anual</option>
+                                <option value="nsemana">Día de semana del mes</option>
+                              </select>
+                            </div>
+
+                            {form.recurrencia.tipo === 'diaria' && (
+                              <div className="col-md-4">
+                                <label className="form-label small fw-semibold mb-1">Cada N días</label>
+                                <input type="number" min="1" className="form-control form-control-sm"
+                                  value={form.recurrencia.intervalo}
+                                  onChange={e => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, intervalo: Number(e.target.value) } }))} />
+                              </div>
+                            )}
+                            {form.recurrencia.tipo === 'mensual' && (
+                              <div className="col-md-4">
+                                <label className="form-label small fw-semibold mb-1">Día del mes</label>
+                                <input type="number" min="1" max="31" className="form-control form-control-sm"
+                                  value={form.recurrencia.dia_mes}
+                                  onChange={e => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, dia_mes: Number(e.target.value) } }))} />
+                              </div>
+                            )}
+
+                            {form.recurrencia.tipo === 'semanal' && (
+                              <div className="col-12">
+                                <label className="form-label small fw-semibold mb-1">Días de la semana</label>
+                                <div className="d-flex flex-wrap gap-1">
+                                  {DIAS_SEMANA.map(ds => {
+                                    const activo = form.recurrencia.dias_semana.includes(ds.v);
+                                    const toggle = () => setForm(f => ({
+                                      ...f,
+                                      recurrencia: {
+                                        ...f.recurrencia,
+                                        dias_semana: activo
+                                          ? f.recurrencia.dias_semana.filter(x => x !== ds.v)
+                                          : [...f.recurrencia.dias_semana, ds.v],
+                                      },
+                                    }));
+                                    return (
+                                      <button key={ds.v} type="button"
+                                        className={`btn btn-sm ${activo ? 'btn-success' : 'btn-outline-secondary'}`}
+                                        onClick={toggle}>{ds.l}</button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {form.recurrencia.tipo === 'nsemana' && (
+                              <>
+                                <div className="col-12">
+                                  <label className="form-label small fw-semibold mb-1">Día de la semana</label>
+                                  <select className="form-select form-select-sm" value={form.recurrencia.dia_semana}
+                                    onChange={e => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, dia_semana: Number(e.target.value) } }))}>
+                                    {DIAS_SEMANA.map(ds => <option key={ds.v} value={ds.v}>{ds.l}</option>)}
+                                  </select>
+                                </div>
+                                <div className="col-12">
+                                  <label className="form-label small fw-semibold mb-1">Ocurrencias en el mes</label>
+                                  <div className="d-flex flex-wrap gap-1">
+                                    {ORDINALES.map(o => {
+                                      const activo = form.recurrencia.ordinales.includes(o.v);
+                                      const toggle = () => setForm(f => ({
+                                        ...f,
+                                        recurrencia: {
+                                          ...f.recurrencia,
+                                          ordinales: activo
+                                            ? f.recurrencia.ordinales.filter(x => x !== o.v)
+                                            : [...f.recurrencia.ordinales, o.v],
+                                        },
+                                      }));
+                                      return (
+                                        <button key={o.v} type="button"
+                                          className={`btn btn-sm ${activo ? 'btn-success' : 'btn-outline-secondary'}`}
+                                          onClick={toggle}>{o.l}</button>
+                                      );
+                                    })}
+                                  </div>
+                                  <div className="form-text">Ej: 2º y 4º martes, o Último miércoles.</div>
+                                </div>
+                              </>
+                            )}
+
+                            <div className="col-12 border-top pt-2 mt-1">
+                              <label className="form-label small fw-semibold mb-1">Fin de la serie</label>
+                              <div className="d-flex gap-3 align-items-center flex-wrap">
+                                <div className="form-check">
+                                  <input className="form-check-input" type="radio" id="finOcc" name="fin"
+                                    checked={form.recurrencia.fin_tipo === 'ocurrencias'}
+                                    onChange={() => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, fin_tipo: 'ocurrencias' } }))} />
+                                  <label className="form-check-label small" htmlFor="finOcc">Nº de ocurrencias</label>
+                                </div>
+                                <div className="form-check">
+                                  <input className="form-check-input" type="radio" id="finFecha" name="fin"
+                                    checked={form.recurrencia.fin_tipo === 'fecha'}
+                                    onChange={() => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, fin_tipo: 'fecha' } }))} />
+                                  <label className="form-check-label small" htmlFor="finFecha">Hasta fecha</label>
+                                </div>
+                                {form.recurrencia.fin_tipo === 'ocurrencias' ? (
+                                  <input type="number" min="1" className="form-control form-control-sm" style={{ width: 90 }}
+                                    value={form.recurrencia.n}
+                                    onChange={e => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, n: Number(e.target.value) } }))} />
+                                ) : (
+                                  <input type="date" className="form-control form-control-sm" style={{ width: 160 }}
+                                    value={form.recurrencia.hasta}
+                                    onChange={e => setForm(f => ({ ...f, recurrencia: { ...f.recurrencia, hasta: e.target.value } }))} />
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  {editando && (canAdd || canDel) && (
+                    <div className="me-auto d-flex gap-2">
+                      {canAdd && (
+                        <button type="button" className="btn btn-outline-primary" onClick={() => abrirDuplicar(editando)}>
+                          <i className="bi bi-copy me-1"></i>Duplicar
+                        </button>
+                      )}
+                      {canDel && (
+                        <button type="button" className="btn btn-outline-danger" onClick={() => eliminar(editando)}>
+                          <i className="bi bi-trash me-1"></i>Eliminar
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <button type="button" className="btn btn-outline-secondary" onClick={() => setModal(false)}>Cancelar</button>
+                  <button type="submit" className="btn btn-success" disabled={saving || (editando && !canEdit)}>
+                    {saving ? 'Guardando...' : (editando ? 'Actualizar' : 'Crear')}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SelectorAreaTrabajo
+        abierto={selectorArea}
+        codigoInicial={form.area}
+        onCerrar={() => setSelectorArea(false)}
+        onElegir={a => setForm(f => ({ ...f, area: a.codigo_area }))} />
+
+      <SelectorCongregacion
+        abierto={selectorCong}
+        codigoInicial={form.congregacion}
+        onCerrar={() => setSelectorCong(false)}
+        onElegir={c => setForm(f => ({ ...f, congregacion: c.codigo }))} />
+
+      <ModalDuplicar
+        dup={dup}
+        onToggle={toggleDupDia}
+        onConfirm={confirmarDuplicar}
+        onCerrar={() => setDup(p => ({ ...p, open: false }))}
+        onPrevMes={() => setDup(p => ({ ...p, mes: addMonths(p.mes, -1) }))}
+        onNextMes={() => setDup(p => ({ ...p, mes: addMonths(p.mes, 1) }))} />
+    </MainLayout>
+  );
+}
+
+// ── Subcomponentes de vista ────────────────────────────────────────────────
+
+function Listado({ eventos, onEditar, canEdit, canDel, eliminar }) {
+  const ordenados = [...eventos].sort((a, b) =>
+    (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')));
+  if (!ordenados.length) {
+    return <div className="card-body"><EmptyState icon="bi-calendar2-x" title="Sin eventos"
+      subtitle="No hay eventos en el rango seleccionado" /></div>;
+  }
+  return (
+    <div className="table-responsive">
+      <table className="table table-hover table-sm mb-0 align-middle">
+        <thead className="table-dark">
+          <tr>
+            <th>Fecha</th><th>Hora</th><th>Tipo</th><th>Área</th><th>Congregación</th>
+            <th>Descripción</th><th>Comentarios</th><th className="text-center">Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ordenados.map(ev => (
+            <tr key={ev.id}>
+              <td>{formatDate(ev.fecha)}</td>
+              <td className="font-monospace">{fmtHora(ev.hora)}</td>
+              <td><span className="badge" style={{ background: ev.tipo_evento_color, color: '#fff' }}>{ev.tipo_evento_nombre}</span></td>
+              <td>{ev.area_nombre || ev.area}</td>
+              <td>{ev.congregacion_nombre || ev.congregacion}</td>
+              <td className="fw-semibold">{ev.descripcion}</td>
+              <td className="small text-muted">{ev.comentarios || '—'}</td>
+              <td className="text-center">
+                <div className="btn-group btn-group-sm">
+                  <button className="btn btn-outline-primary" disabled={!canEdit}
+                    onClick={() => onEditar(ev)} title="Editar"><i className="bi bi-pencil"></i></button>
+                  <button className="btn btn-outline-danger" disabled={!canDel}
+                    onClick={() => eliminar(ev)} title="Eliminar"><i className="bi bi-trash"></i></button>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd, onEditar, onVerDia }) {
+  const y = fecha.getFullYear();
+  return (
+    <div className="row g-3 p-3">
+      {Array.from({ length: 12 }, (_, m) => {
+        const diasEnMes = new Date(y, m + 1, 0).getDate();
+        const offset = (new Date(y, m, 1).getDay() + 6) % 7;
+        return (
+          <div key={m} className="col-6 col-md-4 col-xl-3">
+            <div className="card h-100 border-0 shadow-sm">
+              <div className="d-flex align-items-center justify-content-between pe-2">
+                <button className="btn btn-link text-decoration-none fw-semibold text-dark"
+                  onClick={() => onVerMes(m)}>
+                  {MESES[m]}
+                  <i className="bi bi-zoom-in ms-1 small text-muted"></i>
+                </button>
+                {canAdd && (
+                  <button type="button" className="btn btn-sm p-0 text-muted" title={`Agregar evento en ${MESES[m]}`}
+                    onClick={() => abrirNuevo(iso(new Date(y, m, 1)))}>
+                    <i className="bi bi-plus-lg"></i>
+                  </button>
+                )}
+              </div>
+              <div className="px-2 pb-2">
+                <div className="d-flex">
+                  {DIAS.map(d => <div key={d} className="flex-fill text-center text-muted"
+                    style={{ fontSize: 9 }}>{d[0]}</div>)}
+                </div>
+                <div className="d-flex flex-wrap">
+                  {Array.from({ length: offset }, (_, i) => <div key={`o${i}`} style={{ width: '14.28%' }} />)}
+                  {Array.from({ length: diasEnMes }, (_, i) => {
+                    const d = new Date(y, m, i + 1);
+                    const evs = porDia[iso(d)] || [];
+                    const esHoy = mismoDia(d, new Date());
+                    return (
+                      <div key={iso(d)} className="text-center" style={{ width: '14.28%', cursor: 'pointer' }}
+                        title={`${d.getDate()} ${MESES_CORTOS[d.getMonth()]}${evs.length ? ` — ${evs.length} evento(s)` : ''}`}
+                        onClick={() => {
+                          if (evs.length === 1) onEditar(evs[0]);
+                          else onVerDia(d);
+                        }}>
+                        <span className={`small rounded-circle ${esHoy ? 'bg-success text-white' : ''}`}
+                          style={{ display: 'inline-block', width: 18, height: 18, lineHeight: '18px', fontSize: 10 }}>
+                          {d.getDate()}
+                        </span>
+                        <div className="d-flex justify-content-center gap-1" style={{ height: 6 }}>
+                          {evs.slice(0, 3).map(ev => (
+                            <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: ev.tipo_evento_color }} />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function VistaMes({ fecha, porDia, celdaDia, onVerSemana }) {
+  const celdas = celdasMes(fecha.getFullYear(), fecha.getMonth());
+  const semanas = [];
+  for (let i = 0; i < celdas.length; i += 7) semanas.push(celdas.slice(i, i + 7));
+  return (
+    <div className="p-2">
+      <div className="d-flex">
+        <div style={{ width: 34 }}></div>
+        {DIAS.map(d => (
+          <div key={d} className="flex-fill text-center text-muted small fw-semibold py-1">{d}</div>
+        ))}
+      </div>
+      {semanas.map((sem, idx) => (
+        <div key={idx} className="d-flex">
+          <div style={{ width: 34 }}
+            className="d-flex align-items-center justify-content-center border rounded m-1 bg-light"
+            title="Ver semana">
+            <button className="btn btn-sm btn-outline-secondary px-1 py-0"
+              onClick={() => onVerSemana(sem[0])}>
+              <i className="bi bi-arrow-right"></i>
+            </button>
+          </div>
+          {sem.map(d => celdaDia(d, porDia[iso(d)]))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function VistaSemana({ fecha, porDia, chip, abrirNuevo, canAdd, onVerDia, onDrop, canMover }) {
+  const inicio = inicioSemana(fecha);
+  const dias = Array.from({ length: 7 }, (_, i) => addDays(inicio, i));
+  return (
+    <div className="d-flex p-2" style={{ overflowX: 'auto' }}>
+      {dias.map(d => {
+        const evs = porDia[iso(d)] || [];
+        const esHoy = mismoDia(d, new Date());
+        return (
+          <div key={iso(d)} className="flex-fill border rounded m-1" style={{ minWidth: 120, minHeight: 300 }}
+            onDragOver={(e) => canMover && e.preventDefault()}
+            onDrop={(e) => canMover && onDrop(e, iso(d))}>
+            <div className="text-center border-bottom py-1" style={{ background: esHoy ? '#198754' : '#f8f9fa' }}>
+              <button className="btn btn-link btn-sm text-decoration-none p-0"
+                style={{ color: esHoy ? '#fff' : 'inherit' }}
+                onClick={() => onVerDia(d)}>
+                <div className="small fw-semibold">{DIAS[(d.getDay() + 6) % 7]}</div>
+                <div className={esHoy ? 'fw-bold text-white' : 'fw-bold'}>{d.getDate()}</div>
+              </button>
+            </div>
+            <div className="p-1">
+              {evs.map(ev => chip(ev))}
+              {canAdd && (
+                <button className="btn btn-sm btn-link text-muted w-100"
+                  style={{ fontSize: 11 }} onClick={() => abrirNuevo(iso(d))}>
+                  <i className="bi bi-plus"></i>
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function VistaDia({ fecha, eventos, abrirNuevo, onEditar, canAdd, onDrop, canMover }) {
+  const esHoy = mismoDia(fecha, new Date());
+  return (
+    <div className="p-3"
+      onDragOver={(e) => canMover && e.preventDefault()}
+      onDrop={(e) => canMover && onDrop(e, iso(fecha))}>
+      <div className="d-flex align-items-center justify-content-between mb-2">
+        <h5 className="mb-0">
+          {formatDate(iso(fecha))}
+          {esHoy && <span className="badge bg-success ms-2">Hoy</span>}
+        </h5>
+        {canAdd && (
+          <button className="btn btn-sm btn-outline-success" onClick={() => abrirNuevo(iso(fecha))}>
+            <i className="bi bi-plus-lg me-1"></i>Agregar
+          </button>
+        )}
+      </div>
+      {!eventos.length ? (
+        <EmptyState icon="bi-calendar2-x" title="Día libre"
+          subtitle="No hay eventos para este día" />
+      ) : (
+        <div className="table-responsive">
+          <table className="table table-hover table-sm align-middle mb-0">
+            <thead className="table-dark">
+              <tr>
+                <th>Hora</th>
+                <th>Tipo</th>
+                <th>Descripción</th>
+                <th>Área</th>
+                <th>Congregación</th>
+                <th>Comentarios</th>
+              </tr>
+            </thead>
+            <tbody>
+              {eventos.map(ev => (
+                <tr key={ev.id} onClick={() => onEditar(ev)} style={{ cursor: 'pointer' }}>
+                  <td className="font-monospace">{fmtHora(ev.hora)}</td>
+                  <td>
+                    <span className="badge" style={{ background: ev.tipo_evento_color, color: '#fff' }}>
+                      {ev.tipo_evento_icono && <i className={`bi ${ev.tipo_evento_icono} me-1`}></i>}
+                      {ev.tipo_evento_nombre}
+                    </span>
+                  </td>
+                  <td className="fw-semibold">{ev.descripcion}</td>
+                  <td>{ev.area_nombre || ev.area}</td>
+                  <td>{ev.congregacion_nombre || ev.congregacion}</td>
+                  <td className="small text-muted">{ev.comentarios || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Modal para duplicar un evento en una o varias fechas ───────────────────
+function ModalDuplicar({ dup, onToggle, onConfirm, onCerrar, onPrevMes, onNextMes }) {
+  if (!dup.open) return null;
+  const mes = dup.mes;
+  const celdas = celdasMesFijo(mes.getFullYear(), mes.getMonth());
+  return (
+    <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.7)', zIndex: 1070 }}
+      onClick={e => { if (e.target === e.currentTarget) onCerrar(); }}>
+      <div className="modal-dialog modal-dialog-centered">
+        <div className="modal-content">
+          <div className="modal-header bg-primary text-white">
+            <h5 className="modal-title">
+              <i className="bi bi-copy me-2"></i>Duplicar evento
+            </h5>
+            <button className="btn-close btn-close-white" onClick={onCerrar}></button>
+          </div>
+          <div className="modal-body">
+            <p className="small text-muted mb-2">
+              Selecciona una o varias fechas donde se repetirá la misma actividad
+              (copias independientes entre sí).
+            </p>
+            <div className="d-flex justify-content-between align-items-center mb-2">
+              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onPrevMes}>
+                <i className="bi bi-chevron-left"></i>
+              </button>
+              <span className="fw-semibold">{MESES[mes.getMonth()]} {mes.getFullYear()}</span>
+              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onNextMes}>
+                <i className="bi bi-chevron-right"></i>
+              </button>
+            </div>
+            <div className="d-flex">
+              {DIAS.map(d => <div key={d} className="flex-fill text-center text-muted" style={{ fontSize: 11 }}>{d[0]}</div>)}
+            </div>
+            <div className="d-flex flex-wrap border-top border-start">
+              {celdas.map(d => {
+                const key = iso(d);
+                const sel = dup.sel.includes(key);
+                const fuera = d.getMonth() !== mes.getMonth();
+                return (
+                  <button key={key} type="button"
+                    className={`btn btn-sm p-0 border-0 border-end border-bottom rounded-0
+                      ${sel ? 'btn-success text-white' : fuera ? 'bg-light text-muted' : 'btn-outline-light text-dark'}`}
+                    style={{ width: '14.28%', height: 34, fontSize: 12 }}
+                    onClick={() => onToggle(d)}>
+                    {d.getDate()}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2">
+              {dup.sel.length ? (
+                <>
+                  <span className="small fw-semibold">{dup.sel.length} fecha(s) seleccionada(s):</span>
+                  <div className="d-flex flex-wrap gap-1 mt-1">
+                    {[...dup.sel].sort().map(f => (
+                      <button key={f} type="button" className="badge bg-success border-0"
+                        title="Quitar" onClick={() => onToggle(parse(f))}>
+                        {f} <i className="bi bi-x ms-1"></i>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <span className="small text-muted">Ninguna fecha seleccionada.</span>
+              )}
+            </div>
+          </div>
+          <div className="modal-footer">
+            <button className="btn btn-outline-secondary" onClick={onCerrar}>Cancelar</button>
+            <button className="btn btn-success" disabled={!dup.sel.length} onClick={onConfirm}>
+              <i className="bi bi-copy me-1"></i>Crear {dup.sel.length || ''} copia(s)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
