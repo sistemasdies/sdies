@@ -373,8 +373,8 @@ const MontoEditable = ({ valor, tipo, onCommit, disabled, title }) => {
   );
 };
 
-// Celda editable para la descripción: clic en el texto (o en el lápiz que
-// aparece al pasar el mouse) abre un input. Enter/blur confirma, Esc cancela.
+// Celda editable para la descripción: solo el lápiz (que aparece al pasar el
+// mouse) abre un input. Enter/blur confirma, Esc cancela.
 // Muestra un contador del largo que tendría la observación en MoviCont
 // (referencia + descripción, con la limpieza que ya hace construirObservacion).
 const DescripcionEditable = ({ valor, referencia, infoExtra, editada, onCommit }) => {
@@ -426,12 +426,11 @@ const DescripcionEditable = ({ valor, referencia, infoExtra, editada, onCommit }
 
   return (
     <div
-      style={{ cursor: 'text', minHeight: '1.4em' }}
+      style={{ minHeight: '1.4em' }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
       <span
-        onClick={iniciar}
         style={editada ? { backgroundColor: '#fff3cd', borderRadius: 3, padding: '0 2px' } : undefined}
       >
         {valor}
@@ -1534,6 +1533,7 @@ export default function ImportadorBancario() {
         }
         case 'tercero':   return nombre(s.tercero);
         case 'cuenta':    return s.cuenta || '';
+        case 'centroCosto': return s.centroCosto || '';
         case 'nrotrans':  return parseInt(f.numero_transaccion, 10) || 0;
         default:          return 0;
       }
@@ -2013,8 +2013,9 @@ export default function ImportadorBancario() {
                         <span>Cuenta{flechaOrden('cuenta')}</span>
                       </div>
                     </th>
-                    <th style={{ minWidth: 170 }}>
-                      <div className="mb-1">
+                    <th style={{ cursor: 'pointer', minWidth: 170 }} title="Ordenar por c. costo"
+                      onClick={() => alternarOrden('centroCosto')}>
+                      <div className="mb-1" onClick={e => e.stopPropagation()}>
                         <input type="search" className="form-control form-control-sm"
                           placeholder="Filtrar c. costo..."
                           aria-label="Filtrar por centro de costo"
@@ -2022,11 +2023,13 @@ export default function ImportadorBancario() {
                           onChange={e => setFiltroCentroCosto(e.target.value)} />
                       </div>
                       <div className="d-flex align-items-center gap-1">
-                        <CheckTodos total={resumenVisibles.centroCosto.total}
-                          marcados={resumenVisibles.centroCosto.marcados}
-                          onChange={v => marcarVisibles('centroCosto', v)}
-                          titulo="Marcar todos los centros de costo visibles" />
-                        <span>C. Costo</span>
+                        <span onClick={e => e.stopPropagation()}>
+                          <CheckTodos total={resumenVisibles.centroCosto.total}
+                            marcados={resumenVisibles.centroCosto.marcados}
+                            onChange={v => marcarVisibles('centroCosto', v)}
+                            titulo="Marcar todos los centros de costo visibles" />
+                        </span>
+                        <span>C. Costo{flechaOrden('centroCosto')}</span>
                       </div>
                     </th>
                     <th className="text-center">Recordar</th>
