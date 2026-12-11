@@ -1,4 +1,6 @@
 from django_filters import rest_framework as django_filters
+from django_filters.filters import BaseInFilter
+from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -12,6 +14,43 @@ from apps.core.permissions import ModulePermission
 from apps.core.utils.pagination import StandardPagination
 from apps.core.views import HardDeleteMixin
 from apps.users.services.scopes import user_scope
+
+
+def _multi(p, key):
+    """Extrae una lista de valores de un parámetro (lista, repetido o separado por coma)."""
+    vals = []
+    getlist = getattr(p, 'getlist', None)
+    if callable(getlist):
+        raw = getlist(key)
+    else:
+        v = p.get(key)
+        raw = v if isinstance(v, (list, tuple)) else ([v] if v not in (None, '') else [])
+    for item in raw:
+        if isinstance(item, str):
+            vals.extend(x.strip() for x in item.split(',') if x.strip())
+        elif item is not None:
+            vals.append(item)
+    return vals
+
+
+def _aplicar_filtros(qs, p):
+    """Aplica tipo_evento, área, congregación (multi) y descripción al queryset."""
+    tipos = _multi(p, 'tipo_evento')
+    if tipos:
+        qs = qs.filter(tipo_evento_id__in=tipos)
+    areas = _multi(p, 'area')
+    if areas:
+        qs = qs.filter(area_id__in=areas)
+    congs = _multi(p, 'congregacion')
+    if congs:
+        qs = qs.filter(congregacion_id__in=congs)
+    if p.get('descripcion'):
+        qs = qs.filter(descripcion__icontains=p.get('descripcion'))
+    return qs
+
+
+class CharInFilter(BaseInFilter, django_filters.CharFilter):
+    pass
 
 
 class TipoEventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
@@ -42,14 +81,17 @@ class TipoEventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
 
 
 class EventoFilter(django_filters.FilterSet):
-    """Filtros del listado: rango de fechas + tipo, área y congregación."""
+    """Filtros del listado: rango de fechas + tipo, área y congregación (multi)."""
 
     desde = django_filters.DateFilter(field_name='fecha', lookup_expr='gte')
     hasta = django_filters.DateFilter(field_name='fecha', lookup_expr='lte')
+    tipo_evento = CharInFilter(field_name='tipo_evento_id', lookup_expr='in')
+    area = CharInFilter(field_name='area_id', lookup_expr='in')
+    congregacion = CharInFilter(field_name='congregacion_id', lookup_expr='in')
 
     class Meta:
         model = Evento
-        fields = ['tipo_evento', 'area', 'congregacion']
+        fields = []
 
 
 class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
@@ -75,6 +117,7 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
         'list':            'agenda.acceder',
         'retrieve':        'agenda.acceder',
         'rango':           'agenda.acceder',
+        'recolorear':      'agenda.editar',
         'create':          'agenda.agregar',
         'update':          'agenda.editar',
         'partial_update':  'agenda.editar',
@@ -107,6 +150,7 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
                 congregacion=evento.congregacion,
                 descripcion=evento.descripcion,
                 comentarios=evento.comentarios,
+                color=evento.color,
                 created_by=self.request.user, updated_by=self.request.user,
             ) for f in fechas
         ])
@@ -137,7 +181,8 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
         """Devuelve todos los eventos de un rango de fechas (sin paginar).
 
         Parámetros: ``desde``, ``hasta`` (AAAA-MM-DD) y filtros opcionales
-        ``tipo_evento``, ``area``, ``congregacion``.
+        ``tipo_evento``, ``area``, ``congregacion`` (uno o varios, repetidos
+        o separados por coma) y ``descripcion``.
         """
         qs = self.get_queryset()
         p = request.query_params
@@ -145,13 +190,41 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
             qs = qs.filter(fecha__gte=p.get('desde'))
         if p.get('hasta'):
             qs = qs.filter(fecha__lte=p.get('hasta'))
-        if p.get('tipo_evento'):
-            qs = qs.filter(tipo_evento_id=p.get('tipo_evento'))
-        if p.get('area'):
-            qs = qs.filter(area_id=p.get('area'))
-        if p.get('congregacion'):
-            qs = qs.filter(congregacion_id=p.get('congregacion'))
+        qs = _aplicar_filtros(qs, p)
         return Response(self.get_serializer(qs, many=True).data)
+
+    @action(detail=False, methods=['post'], url_path='recolorear')
+    def recolorear(self, request):
+        """Repinta en grupo el ``color`` de los eventos que cumplen los filtros.
+
+        Recibe en el cuerpo los filtros (``tipo_evento``, ``area``,
+        ``congregacion`` como listas o CSV, y ``descripcion``) y ``color``.
+        Con ``solo_contar=true`` devuelve el total sin modificar nada.
+        """
+        data = request.data or {}
+        qs = _aplicar_filtros(self.get_queryset(), data)
+
+        filtro_activo = any(_multi(data, k) for k in ('tipo_evento', 'area', 'congregacion')) \
+            or bool((data.get('descripcion') or '').strip())
+        if not filtro_activo:
+            return Response({'detail': 'Indique al menos un filtro para repintar.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Respetar el alcance de congregaciones editables del usuario.
+        permitidas = user_scope(request.user)['congregaciones']
+        if permitidas is not None:
+            qs = qs.filter(congregacion_id__in=permitidas)
+
+        if data.get('solo_contar'):
+            return Response({'total': qs.count()})
+
+        color = (data.get('color') or '').strip()
+        if not color or not color.startswith('#') or len(color) not in (4, 7):
+            return Response({'detail': 'Indique un color hexadecimal válido.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        actualizados = qs.update(color=color, updated_by=request.user, updated_at=timezone.now())
+        return Response({'actualizados': actualizados})
 
     @action(detail=True, methods=['post'], url_path='mover')
     def mover(self, request, pk=None):
@@ -213,6 +286,7 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
                 congregacion=evento.congregacion,
                 descripcion=evento.descripcion,
                 comentarios=evento.comentarios,
+                color=evento.color,
                 created_by=request.user, updated_by=request.user,
             ) for f in validas
         ])

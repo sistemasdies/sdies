@@ -9,6 +9,8 @@ class Congregacion(BaseModel):
     codigo    = models.CharField(max_length=4, unique=True)
     nombre    = models.CharField(max_length=12)
     direccion = models.CharField(max_length=40, blank=True)
+    color     = models.CharField('Color', max_length=7, default='#0d6efd',
+                                  help_text='Color hexadecimal, ej. #0d6efd')
     pastor    = models.ForeignKey(
         'accounting.Tercero', null=True, blank=True,
         on_delete=models.SET_NULL, to_field='cedula',

@@ -373,6 +373,81 @@ const MontoEditable = ({ valor, tipo, onCommit, disabled, title }) => {
   );
 };
 
+// Celda editable para la descripción: clic en el texto (o en el lápiz que
+// aparece al pasar el mouse) abre un input. Enter/blur confirma, Esc cancela.
+// Muestra un contador del largo que tendría la observación en MoviCont
+// (referencia + descripción, con la limpieza que ya hace construirObservacion).
+const DescripcionEditable = ({ valor, referencia, infoExtra, editada, onCommit }) => {
+  const [editando, setEditando] = useState(false);
+  const [texto, setTexto] = useState('');
+  const [hover, setHover] = useState(false);
+  const cancelar = useRef(false);
+
+  const iniciar = () => {
+    setTexto(valor || '');
+    cancelar.current = false;
+    setEditando(true);
+  };
+
+  const confirmar = () => {
+    setEditando(false);
+    if (cancelar.current) { cancelar.current = false; return; }
+    const nuevo = texto.trim();
+    if (nuevo !== (valor || '')) onCommit(nuevo);
+  };
+
+  // Solo se calcula al editar: evita llamar construirObservacion para las
+  // ~1191 filas en cada render de la tabla.
+  const n = editando ? construirObservacion(referencia, texto).length : 0;
+  const contadorCls = n > 200 ? 'text-danger fw-semibold'
+    : n >= 180 ? 'text-warning'
+    : 'text-muted';
+
+  if (editando) {
+    return (
+      <div>
+        <input
+          autoFocus
+          className="form-control form-control-sm"
+          value={texto}
+          onChange={(e) => setTexto(e.target.value)}
+          onBlur={confirmar}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+            else if (e.key === 'Escape') { cancelar.current = true; e.currentTarget.blur(); }
+          }}
+        />
+        <div className={`small ${contadorCls}`} style={{ lineHeight: 1.2 }}>
+          {n}/200{n > 200 ? ' · se truncará' : ''}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{ cursor: 'text', minHeight: '1.4em' }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
+      <span
+        onClick={iniciar}
+        style={editada ? { backgroundColor: '#fff3cd', borderRadius: 3, padding: '0 2px' } : undefined}
+      >
+        {valor}
+      </span>
+      {referencia && <span className="text-muted"> · {referencia}</span>}
+      {infoExtra && <i className="bi bi-card-list ms-1 text-muted" title={infoExtra}></i>}
+      <i
+        className={`bi ${editada ? 'bi-pencil-fill' : 'bi-pencil'} ms-1 text-muted`}
+        style={{ cursor: 'pointer', opacity: (hover || editada) ? 0.8 : 0, transition: 'opacity .1s' }}
+        title="Editar descripción"
+        onClick={iniciar}
+      ></i>
+    </div>
+  );
+};
+
 export default function ImportadorBancario() {
   const [paso, setPaso] = useState(1);
   const [cargando, setCargando] = useState(false);
@@ -530,6 +605,7 @@ export default function ImportadorBancario() {
     setHeaders(datos.headers || []);
     setFilas((datos.filas || []).map((f, i) => ({
       ...f,
+      descOriginal: f.descOriginal ?? f.descripcion,
       grupo: f.grupo || `g${i}`,
       grupoTotal: f.grupoTotal != null ? f.grupoTotal : f.monto,
     })));
@@ -866,6 +942,7 @@ export default function ImportadorBancario() {
         // "Transaction" actúa como descripción/concepto y
         // "Communications" como referencia.
         descripcion: get('transaction'),
+        descOriginal: get('transaction'),
         referencia: get('communications'),
         codepostal: get('codepostal'),
         tipo,
@@ -926,6 +1003,10 @@ export default function ImportadorBancario() {
   // ocultar la fila por los filtros mientras el usuario aún está escribiendo.
   const setSel = (i, campo, valor) =>
     setSeleccion(s => s.map((x, j) => (j === i ? { ...x, [campo]: valor } : x)));
+
+  // Edita la descripción (concepto) de una fila. Reemplaza el texto original.
+  const setDescripcion = (i, valor) =>
+    setFilas(prev => prev.map((f, j) => (j === i ? { ...f, descripcion: valor } : f)));
 
   // Marca/desmarca el checkbox "gestionado" de un campo al perder el foco.
   const marcarGestionado = (i, campo) =>
@@ -1965,11 +2046,12 @@ export default function ImportadorBancario() {
                       <tr key={i} data-idx={i} className={!f.tipo ? 'table-light text-muted' : ''}>
                         <td className="small text-nowrap">{f.fecha}</td>
                         <td className="small" title={infoExtra}>
-                          <span>{f.descripcion}</span>
-                          {f.referencia && <span className="text-muted"> · {f.referencia}</span>}
-                          {infoExtra && (
-                            <i className="bi bi-card-list ms-1 text-muted" title={infoExtra}></i>
-                          )}
+                          <DescripcionEditable
+                            valor={f.descripcion}
+                            referencia={f.referencia}
+                            infoExtra={infoExtra}
+                            editada={f.descripcion !== f.descOriginal}
+                            onCommit={(v) => setDescripcion(i, v)} />
                         </td>
                         <td className="small text-end text-nowrap">{f.numero_transaccion}</td>
                         <td className="small text-end" style={{ minWidth: 200 }}>

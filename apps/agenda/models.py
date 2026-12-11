@@ -40,6 +40,8 @@ class Evento(BaseModel):
         related_name='eventos_agenda', verbose_name='Congregación')
     descripcion = models.CharField('Descripción', max_length=50)
     comentarios = models.TextField('Comentarios', blank=True)
+    color = models.CharField('Color', max_length=7, default='#0d6efd',
+                             help_text='Color hexadecimal, ej. #0d6efd')
 
     class Meta:
         db_table = 'agenda_evento'

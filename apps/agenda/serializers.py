@@ -39,6 +39,7 @@ class EventoSerializer(serializers.ModelSerializer):
     tipo_evento_icono  = serializers.CharField(source='tipo_evento.icono', read_only=True)
     area_nombre        = serializers.CharField(source='area.nombre_area', read_only=True)
     congregacion_nombre = serializers.CharField(source='congregacion.nombre', read_only=True)
+    congregacion_color = serializers.CharField(source='congregacion.color', read_only=True)
 
     # El frontend envía/recibe los códigos (no los UUID de las claves foráneas).
     area = serializers.SlugRelatedField(
@@ -52,8 +53,8 @@ class EventoSerializer(serializers.ModelSerializer):
             'id', 'fecha', 'hora',
             'tipo_evento', 'tipo_evento_nombre', 'tipo_evento_color', 'tipo_evento_icono',
             'area', 'area_nombre',
-            'congregacion', 'congregacion_nombre',
-            'descripcion', 'comentarios',
+            'congregacion', 'congregacion_nombre', 'congregacion_color',
+            'descripcion', 'comentarios', 'color',
         ]
         read_only_fields = ['id']
 
@@ -62,6 +63,9 @@ class EventoSerializer(serializers.ModelSerializer):
         if campo in data:
             return data.get(campo)
         return getattr(self.instance, campo, None) if self.instance else None
+
+    def validate_color(self, value):
+        return (value or '').strip() or '#0d6efd'
 
     def validate(self, data):
         fecha         = self._valor(data, 'fecha')

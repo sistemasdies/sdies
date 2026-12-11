@@ -12,10 +12,11 @@ import {
 import toast from 'react-hot-toast';
 import { usePerm } from '../../hooks/usePerm';
 import { getPastores } from '../../api/pastores';
+import { COLORES, COLOR_DEFECTO } from '../../utils/colores';
 
 const PAGE_SIZE = 50;
 
-const FORM_VACIO = { codigo: '', nombre: '', direccion: '', pastor: '' };
+const FORM_VACIO = { codigo: '', nombre: '', direccion: '', color: COLOR_DEFECTO, pastor: '' };
 
 const mensajeError = (err, porDefecto) =>
   err?.response?.data?.detail
@@ -69,6 +70,7 @@ export default function CongregacionesPage() {
       codigo: c.codigo || '',
       nombre: c.nombre || '',
       direccion: c.direccion || '',
+      color: c.color || COLOR_DEFECTO,
       pastor: c.pastor || '',
     });
     setPastorSel(c.pastor ? { cedula: c.pastor, nombre_completo: c.pastor_nombre } : null);
@@ -121,6 +123,7 @@ export default function CongregacionesPage() {
         codigo: form.codigo.trim().toUpperCase(),
         nombre: form.nombre.trim(),
         direccion: form.direccion.trim(),
+        color: form.color || COLOR_DEFECTO,
         pastor: form.pastor || null,
       };
       if (editando) {
@@ -208,6 +211,7 @@ export default function CongregacionesPage() {
                     <th>Nombre</th>
                     <th>Dirección</th>
                     <th>Pastor</th>
+                    <th className="text-center">Color</th>
                     <th className="text-center">Acciones</th>
                   </tr>
                 </thead>
@@ -227,6 +231,11 @@ export default function CongregacionesPage() {
                         {c.pastor_nombre
                           ? <><code className="me-1">{c.pastor}</code>{c.pastor_nombre}</>
                           : <span className="fst-italic">Sin pastor</span>}
+                      </td>
+                      <td className="text-center">
+                        <span className="d-inline-block rounded-circle border"
+                          style={{ width: 16, height: 16, background: c.color || COLOR_DEFECTO }}
+                          title={c.color || COLOR_DEFECTO}></span>
                       </td>
                       <td className="text-center">
                         <div className="btn-group btn-group-sm">
@@ -306,6 +315,20 @@ export default function CongregacionesPage() {
                         placeholder="Dirección de la congregación (opcional)"
                         onChange={e => setForm({ ...form, direccion: e.target.value })} />
                       <div className="form-text">Máximo 40 caracteres</div>
+                    </div>
+                    <div className="col-12">
+                      <label className="form-label small fw-semibold">Color</label>
+                      <div className="d-flex align-items-center gap-2 flex-wrap">
+                        {COLORES.map(c => (
+                          <button key={c} type="button"
+                            className="btn btn-sm rounded-circle p-0 border"
+                            style={{ width: 28, height: 28, background: c,
+                                     boxShadow: form.color === c ? '0 0 0 3px rgba(0,0,0,0.25)' : 'none' }}
+                            onClick={() => setForm({ ...form, color: c })} />
+                        ))}
+                        <input type="color" value={form.color} style={{ width: 40, height: 30 }}
+                          onChange={e => setForm({ ...form, color: e.target.value })} />
+                      </div>
                     </div>
                     <div className="col-12">
                       <label className="form-label small fw-semibold">Pastor</label>

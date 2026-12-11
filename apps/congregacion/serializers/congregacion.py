@@ -8,7 +8,7 @@ class CongregacionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Congregacion
-        fields = ['id', 'codigo', 'nombre', 'direccion',
+        fields = ['id', 'codigo', 'nombre', 'direccion', 'color',
                   'pastor', 'pastor_nombre', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
@@ -28,3 +28,6 @@ class CongregacionSerializer(serializers.ModelSerializer):
 
     def validate_nombre(self, value):
         return value.strip()
+
+    def validate_color(self, value):
+        return (value or '').strip() or '#0d6efd'

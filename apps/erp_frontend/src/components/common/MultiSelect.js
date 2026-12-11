@@ -4,17 +4,24 @@ import { useState, useRef, useEffect } from 'react';
  * Desplegable de selección múltiple con chips, buscador y checkboxes.
  *
  * Props:
- *   options     array de objetos
- *   value       array de claves seleccionadas
- *   onChange    fn(nuevasClaves)
- *   getKey      fn(item) -> clave única (codigo/cedula)
- *   getLabel    fn(item) -> texto a mostrar
- *   placeholder texto cuando no hay selección
+ *   options      array de objetos
+ *   value        array de claves seleccionadas
+ *   onChange     fn(nuevasClaves)
+ *   getKey       fn(item) -> clave única (codigo/cedula)
+ *   getLabel     fn(item) -> texto a mostrar en el desplegable
+ *   getChipLabel fn(item) -> texto a mostrar en los chips (por defecto usa la clave)
+ *   getColor     fn(item) -> color hex (opcional); pinta un punto de color
+ *   placeholder  texto cuando no hay selección
  */
-export default function MultiSelect({ options = [], value = [], onChange, getKey, getLabel, placeholder = 'Todos' }) {
+export default function MultiSelect({
+  options = [], value = [], onChange,
+  getKey, getLabel, getChipLabel, getColor, placeholder = 'Todos',
+}) {
   const [abierto, setAbierto] = useState(false);
   const [q,       setQ]       = useState('');
   const ref = useRef(null);
+
+  const idBase = (placeholder || 'ms').replace(/\W+/g, '-');
 
   useEffect(() => {
     const cerrar = (e) => { if (ref.current && !ref.current.contains(e.target)) setAbierto(false); };
@@ -31,6 +38,18 @@ export default function MultiSelect({ options = [], value = [], onChange, getKey
     onChange(value.includes(k) ? value.filter(v => v !== k) : [...value, k]);
   };
 
+  const chipTexto = (k) => {
+    if (!getChipLabel) return k;
+    const opt = options.find(o => getKey(o) === k);
+    return opt ? getChipLabel(opt) : k;
+  };
+
+  const chipColor = (k) => {
+    if (!getColor) return null;
+    const opt = options.find(o => getKey(o) === k);
+    return opt ? (getColor(opt) || null) : null;
+  };
+
   return (
     <div ref={ref} className="position-relative">
       <div className="form-control form-control-sm d-flex flex-wrap align-items-center gap-1"
@@ -39,11 +58,22 @@ export default function MultiSelect({ options = [], value = [], onChange, getKey
         {value.length === 0
           ? <span className="text-muted small">{placeholder}</span>
           : <>
-              {value.slice(0, 3).map(k => (
-                <span key={k} className="badge bg-primary" style={{fontWeight:500}}>{k}</span>
-              ))}
+              {value.slice(0, 3).map(k => {
+                const color = chipColor(k);
+                const personalizado = getColor || getChipLabel;
+                if (!personalizado) {
+                  return <span key={k} className="badge bg-primary" style={{ fontWeight: 500 }}>{k}</span>;
+                }
+                return (
+                  <span key={k} className="badge bg-light text-dark border d-inline-flex align-items-center gap-1"
+                    style={{ fontWeight: 500 }}>
+                    {color && <span style={{ width: 8, height: 8, borderRadius: '50%', background: color }} />}
+                    {chipTexto(k)}
+                  </span>
+                );
+              })}
               {value.length > 3 && (
-                <span className="badge bg-secondary" style={{fontWeight:500}}>+{value.length - 3}</span>
+                <span className="badge bg-secondary" style={{ fontWeight: 500 }}>+{value.length - 3}</span>
               )}
             </>}
         <span className="ms-auto small text-muted"><i className="bi bi-caret-down-fill"></i></span>
@@ -58,8 +88,8 @@ export default function MultiSelect({ options = [], value = [], onChange, getKey
           <div className="form-check small" onClick={e => e.stopPropagation()}>
             <input className="form-check-input" type="checkbox"
               checked={value.length === 0}
-              onChange={() => onChange([])} id={`ms-todos-${placeholder}`} />
-            <label className="form-check-label text-muted" htmlFor={`ms-todos-${placeholder}`}>
+              onChange={() => onChange([])} id={`ms-todos-${idBase}`} />
+            <label className="form-check-label text-muted" htmlFor={`ms-todos-${idBase}`}>
               Todos
             </label>
           </div>
@@ -67,12 +97,17 @@ export default function MultiSelect({ options = [], value = [], onChange, getKey
           {filtradas.map(o => {
             const k    = getKey(o);
             const sel  = value.includes(k);
+            const color = getColor ? (getColor(o) || null) : null;
             return (
               <div key={k} className="form-check small" onClick={e => e.stopPropagation()}>
                 <input className="form-check-input" type="checkbox" checked={sel}
-                  onChange={() => toggle(o)} id={`ms-${placeholder}-${k}`} />
-                <label className="form-check-label" htmlFor={`ms-${placeholder}-${k}`}
+                  onChange={() => toggle(o)} id={`ms-${idBase}-${k}`} />
+                <label className="form-check-label" htmlFor={`ms-${idBase}-${k}`}
                   style={{ cursor: 'pointer' }}>
+                  {color && (
+                    <span className="d-inline-block rounded-circle border me-1"
+                      style={{ width: 10, height: 10, background: color, verticalAlign: 'middle' }} />
+                  )}
                   {getLabel(o)}
                 </label>
               </div>

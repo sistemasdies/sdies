@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
 import PageHeader from '../../components/common/PageHeader';
@@ -6,15 +6,17 @@ import Spinner from '../../components/common/Spinner';
 import EmptyState from '../../components/common/EmptyState';
 import SelectorAreaTrabajo from '../../components/common/SelectorAreaTrabajo';
 import SelectorCongregacion from '../../components/common/SelectorCongregacion';
+import MultiSelect from '../../components/common/MultiSelect';
 import { usePerm } from '../../hooks/usePerm';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formato';
 import {
   getEventosRango, createEvento, updateEvento, deleteEvento, moverEvento,
-  getTiposEvento, duplicarEvento,
+  getTiposEvento, duplicarEvento, recolorearEventos,
 } from '../../api/agenda';
 import { getAreasTrabajo } from '../../api/areasTrabajo';
 import { getCongregaciones } from '../../api/congregaciones';
+import { COLORES, COLOR_DEFECTO } from '../../utils/colores';
 import toast from 'react-hot-toast';
 
 const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -65,7 +67,7 @@ function rangoVista(vista, fecha) {
 
 const FORM_VACIO = {
   fecha: '', hora: '09:00', tipo_evento: '', area: '', congregacion: '',
-  descripcion: '', comentarios: '',
+  descripcion: '', comentarios: '', color: COLOR_DEFECTO,
   repetir: false,
   recurrencia: REC_VACIO(),
 };
@@ -100,9 +102,14 @@ export default function AgendaPage() {
   const [tipos, setTipos] = useState([]);
   const [areas, setAreas] = useState([]);
   const [congregaciones, setCongregaciones] = useState([]);
-  const [filtroTipo, setFiltroTipo] = useState('');
-  const [filtroArea, setFiltroArea] = useState('');
-  const [filtroCong, setFiltroCong] = useState('');
+  const [filtroTipo, setFiltroTipo] = useState([]);
+  const [filtroArea, setFiltroArea] = useState([]);
+  const [filtroCong, setFiltroCong] = useState([]);
+  const [filtroDescripcion, setFiltroDescripcion] = useState('');
+  const [descripcionDebounced, setDescripcionDebounced] = useState('');
+  const [modoColor, setModoColor] = useState(() =>
+    (['tipo', 'congregacion', 'descripcion'].includes(localStorage.getItem('agenda_pintar_por'))
+      ? localStorage.getItem('agenda_pintar_por') : 'tipo'));
   const [loading, setLoading] = useState(true);
 
   const [modal, setModal] = useState(false);
@@ -113,6 +120,8 @@ export default function AgendaPage() {
   const [selectorCong, setSelectorCong] = useState(false);
   const [arrastrando, setArrastrando] = useState(null);
   const [dup, setDup] = useState({ open: false, evento: null, mes: new Date(), sel: [] });
+  const [colorPintar, setColorPintar] = useState('');
+  const [repintar, setRepintar] = useState({ open: false, color: '', total: null, cargando: false, aplicando: false });
 
   // Catálogos
   useEffect(() => {
@@ -130,17 +139,29 @@ export default function AgendaPage() {
   const cargarEventos = useCallback(() => {
     const { desde, hasta } = rangoVista(vista, fecha);
     const params = { desde, hasta };
-    if (filtroTipo) params.tipo_evento = filtroTipo;
-    if (filtroArea) params.area = filtroArea;
-    if (filtroCong) params.congregacion = filtroCong;
+    if (filtroTipo.length) params.tipo_evento = filtroTipo.join(',');
+    if (filtroArea.length) params.area = filtroArea.join(',');
+    if (filtroCong.length) params.congregacion = filtroCong.join(',');
+    if (descripcionDebounced) params.descripcion = descripcionDebounced;
     setLoading(true);
     getEventosRango(params)
       .then(r => setEventos(r.data || []))
       .catch(() => toast.error('No se pudieron cargar los eventos'))
       .finally(() => setLoading(false));
-  }, [vista, fecha, filtroTipo, filtroArea, filtroCong]);
+  }, [vista, fecha, filtroTipo, filtroArea, filtroCong, descripcionDebounced]);
 
   useEffect(() => { cargarEventos(); }, [cargarEventos]);
+
+  // Debounce del filtro por descripción (evita una consulta por tecla).
+  useEffect(() => {
+    const t = setTimeout(() => setDescripcionDebounced(filtroDescripcion), 300);
+    return () => clearTimeout(t);
+  }, [filtroDescripcion]);
+
+  // Persiste la elección de "Pintar por" entre sesiones.
+  useEffect(() => {
+    localStorage.setItem('agenda_pintar_por', modoColor);
+  }, [modoColor]);
 
   const porDia = useMemo(() => {
     const m = {};
@@ -193,6 +214,7 @@ export default function AgendaPage() {
       congregacion: ev.congregacion || '',
       descripcion: ev.descripcion || '',
       comentarios: ev.comentarios || '',
+      color: ev.color || COLOR_DEFECTO,
       repetir: false,
       recurrencia: REC_VACIO(),
     });
@@ -215,6 +237,7 @@ export default function AgendaPage() {
       congregacion: form.congregacion,
       descripcion: form.descripcion.trim(),
       comentarios: form.comentarios,
+      color: form.color || COLOR_DEFECTO,
     };
 
     // Recurrencia
@@ -321,7 +344,50 @@ export default function AgendaPage() {
   };
 
   const limpiarFiltros = () => {
-    setFiltroTipo(''); setFiltroArea(''); setFiltroCong('');
+    setFiltroTipo([]); setFiltroArea([]); setFiltroCong([]); setFiltroDescripcion('');
+  };
+
+  const hayFiltros = filtroTipo.length > 0 || filtroArea.length > 0
+    || filtroCong.length > 0 || filtroDescripcion.trim() !== '';
+
+  // ── Repintado en grupo ("Pintar Con:") ───────────────────────────────────
+  const filtrosRepintar = () => ({
+    tipo_evento: filtroTipo,
+    area: filtroArea,
+    congregacion: filtroCong,
+    descripcion: filtroDescripcion,
+  });
+
+  const abrirRepintar = (color) => {
+    setColorPintar(color);
+    setRepintar({ open: true, color, total: null, cargando: true, aplicando: false });
+    recolorearEventos({ ...filtrosRepintar(), color, solo_contar: true })
+      .then(r => setRepintar(m => ({ ...m, total: r.data?.total ?? 0, cargando: false })))
+      .catch(() => {
+        setColorPintar('');
+        setRepintar({ open: false, color: '', total: null, cargando: false, aplicando: false });
+        toast.error('No se pudo calcular el total de eventos');
+      });
+  };
+
+  const confirmarRepintar = () => {
+    setRepintar(m => ({ ...m, aplicando: true }));
+    recolorearEventos({ ...filtrosRepintar(), color: repintar.color })
+      .then(r => {
+        toast.success(`${r.data?.actualizados ?? 0} evento(s) repintado(s)`);
+        setColorPintar('');
+        setRepintar({ open: false, color: '', total: null, cargando: false, aplicando: false });
+        cargarEventos();
+      })
+      .catch(err => {
+        setRepintar(m => ({ ...m, aplicando: false }));
+        toast.error(err.response?.data?.detail || 'No se pudieron repintar los eventos');
+      });
+  };
+
+  const cancelarRepintar = () => {
+    setColorPintar('');
+    setRepintar({ open: false, color: '', total: null, cargando: false, aplicando: false });
   };
 
   const recargarTipos = () => {
@@ -336,6 +402,13 @@ export default function AgendaPage() {
   const nombreArea = (cod) => areas.find(a => a.codigo_area === cod)?.nombre_area || cod;
   const nombreCong = (cod) => congregaciones.find(c => c.codigo === cod)?.nombre || cod;
 
+  // Color del evento según el modo "Pintar por" (Tipo / Congregación / Descripción).
+  const colorDe = (ev) => {
+    if (modoColor === 'congregacion') return ev.congregacion_color || '#6c757d';
+    if (modoColor === 'descripcion') return ev.color || '#6c757d';
+    return ev.tipo_evento_color || colorTipo(ev.tipo_evento);
+  };
+
   const chip = (ev, extraCls = '', wrap = false) => (
     <div key={ev.id}
       draggable={canMover}
@@ -343,7 +416,7 @@ export default function AgendaPage() {
       onClick={(e) => { e.stopPropagation(); abrirEditar(ev); }}
       title={`${fmtHora(ev.hora)} · ${ev.descripcion} · ${ev.area_nombre || nombreArea(ev.area)} · ${ev.congregacion_nombre || nombreCong(ev.congregacion)}`}
       className={`text-white small rounded px-1 mb-1 ${wrap ? '' : 'text-truncate'} ${extraCls}`}
-      style={{ background: ev.tipo_evento_color || colorTipo(ev.tipo_evento), cursor: 'pointer', maxWidth: '100%', lineHeight: 1.3,
+      style={{ background: colorDe(ev), cursor: 'pointer', maxWidth: '100%', lineHeight: 1.3,
                ...(wrap ? { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } : {}) }}>
       <i className={`bi ${ev.tipo_evento_icono || iconoTipo(ev.tipo_evento)} me-1`}></i>
       <span className="fw-semibold">{fmtHora(ev.hora)}</span> {ev.descripcion}
@@ -447,22 +520,27 @@ export default function AgendaPage() {
               </div>
               <div className="col"></div>
               <div className="col-auto d-flex gap-2 align-items-center flex-wrap">
-                <select className="form-select form-select-sm" style={{ width: 'auto' }}
-                  value={filtroTipo} onChange={e => setFiltroTipo(e.target.value)}>
-                  <option value="">Tipo: todos</option>
-                  {tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
-                </select>
-                <select className="form-select form-select-sm" style={{ width: 'auto' }}
-                  value={filtroArea} onChange={e => setFiltroArea(e.target.value)}>
-                  <option value="">Área: todas</option>
-                  {areas.map(a => <option key={a.codigo_area} value={a.codigo_area}>{a.nombre_area}</option>)}
-                </select>
-                <select className="form-select form-select-sm" style={{ width: 'auto' }}
-                  value={filtroCong} onChange={e => setFiltroCong(e.target.value)}>
-                  <option value="">Congregación: todas</option>
-                  {congregaciones.map(c => <option key={c.codigo} value={c.codigo}>{c.nombre}</option>)}
-                </select>
-                {(filtroTipo || filtroArea || filtroCong) && (
+                <input type="search" className="form-control form-control-sm" style={{ width: 160 }}
+                  placeholder="Descripción..."
+                  title="Buscar eventos por descripción"
+                  value={filtroDescripcion}
+                  onChange={e => setFiltroDescripcion(e.target.value)} />
+                <div style={{ width: 170 }}>
+                  <MultiSelect options={tipos} value={filtroTipo} onChange={setFiltroTipo}
+                    getKey={t => t.id} getLabel={t => t.nombre} getChipLabel={t => t.nombre}
+                    getColor={t => t.color} placeholder="Tipo: todos" />
+                </div>
+                <div style={{ width: 170 }}>
+                  <MultiSelect options={areas} value={filtroArea} onChange={setFiltroArea}
+                    getKey={a => a.codigo_area} getLabel={a => a.nombre_area}
+                    getChipLabel={a => a.nombre_area} placeholder="Área: todas" />
+                </div>
+                <div style={{ width: 190 }}>
+                  <MultiSelect options={congregaciones} value={filtroCong} onChange={setFiltroCong}
+                    getKey={c => c.codigo} getLabel={c => c.nombre} getChipLabel={c => c.nombre}
+                    getColor={c => c.color} placeholder="Congregación: todas" />
+                </div>
+                {(filtroTipo.length || filtroArea.length || filtroCong.length || filtroDescripcion) && (
                   <button className="btn btn-sm btn-outline-danger" onClick={limpiarFiltros}>
                     <i className="bi bi-x-lg me-1"></i>Todos
                   </button>
@@ -480,6 +558,32 @@ export default function AgendaPage() {
                 ))}
               </div>
             )}
+
+            {/* Pintar por */}
+            <div className="d-flex align-items-center gap-3 mt-2 pt-2 border-top flex-wrap">
+              <span className="small fw-semibold text-muted">Pintar por</span>
+              <div className="form-check form-check-inline mb-0">
+                <input className="form-check-input" type="radio" name="pintarPor" id="pintarTipo"
+                  checked={modoColor === 'tipo'} onChange={() => setModoColor('tipo')} />
+                <label className="form-check-label small" htmlFor="pintarTipo">Tipo de Evento</label>
+              </div>
+              <div className="form-check form-check-inline mb-0">
+                <input className="form-check-input" type="radio" name="pintarPor" id="pintarCong"
+                  checked={modoColor === 'congregacion'} onChange={() => setModoColor('congregacion')} />
+                <label className="form-check-label small" htmlFor="pintarCong">Congregación</label>
+              </div>
+              <div className="form-check form-check-inline mb-0">
+                <input className="form-check-input" type="radio" name="pintarPor" id="pintarDesc"
+                  checked={modoColor === 'descripcion'} onChange={() => setModoColor('descripcion')} />
+                <label className="form-check-label small" htmlFor="pintarDesc">Descripción</label>
+              </div>
+              {hayFiltros && (
+                <div className="d-flex align-items-center gap-2 ms-1">
+                  <span className="border-start ps-3 small fw-semibold text-muted d-none d-md-inline"></span>
+                  <SelectorColor value={colorPintar} onChange={abrirRepintar} />
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -488,10 +592,11 @@ export default function AgendaPage() {
           {loading ? (
             <div className="card-body"><Spinner /></div>
           ) : modo === 'listado' ? (
-            <Listado eventos={eventos} onEditar={abrirEditar} canEdit={canEdit} canDel={canDel} eliminar={eliminar} />
+            <Listado eventos={eventos} onEditar={abrirEditar} canEdit={canEdit} canDel={canDel} eliminar={eliminar} colorDe={colorDe} />
           ) : vista === 'anio' ? (
             <VistaAnio fecha={fecha} porDia={porDia} abrirNuevo={abrirNuevo} canAdd={canAdd}
               onEditar={abrirEditar}
+              colorDe={colorDe}
               onVerDia={(d) => { setFecha(d); setVista('dia'); }}
               onVerMes={(m) => { setFecha(new Date(fecha.getFullYear(), m, 1)); setVista('mes'); }} />
           ) : vista === 'mes' ? (
@@ -505,7 +610,7 @@ export default function AgendaPage() {
           ) : (
             <VistaDia fecha={fecha} eventos={porDia[iso(fecha)] || []}
               abrirNuevo={abrirNuevo} onEditar={abrirEditar} canAdd={canAdd}
-              onDrop={onDrop} canMover={canMover} />
+              onDrop={onDrop} canMover={canMover} colorDe={colorDe} />
           )}
         </div>
       </div>
@@ -577,6 +682,21 @@ export default function AgendaPage() {
                       <input className="form-control" maxLength={50} required value={form.descripcion}
                         placeholder="Ej: Culto de adoración"
                         onChange={e => setForm(f => ({ ...f, descripcion: e.target.value }))} />
+                    </div>
+                    <div className="col-12">
+                      <label className="form-label small fw-semibold">Color</label>
+                      <div className="d-flex align-items-center gap-2 flex-wrap">
+                        {COLORES.map(c => (
+                          <button key={c} type="button"
+                            className="btn btn-sm rounded-circle p-0 border"
+                            style={{ width: 28, height: 28, background: c,
+                                     boxShadow: form.color === c ? '0 0 0 3px rgba(0,0,0,0.25)' : 'none' }}
+                            onClick={() => setForm(f => ({ ...f, color: c }))} />
+                        ))}
+                        <input type="color" value={form.color} style={{ width: 40, height: 30 }}
+                          onChange={e => setForm(f => ({ ...f, color: e.target.value }))} />
+                      </div>
+                      <div className="form-text">Se usa al pintar por "Descripción" en la agenda.</div>
                     </div>
                     <div className="col-12">
                       <label className="form-label small fw-semibold">Comentarios</label>
@@ -766,13 +886,105 @@ export default function AgendaPage() {
         onCerrar={() => setDup(p => ({ ...p, open: false }))}
         onPrevMes={() => setDup(p => ({ ...p, mes: addMonths(p.mes, -1) }))}
         onNextMes={() => setDup(p => ({ ...p, mes: addMonths(p.mes, 1) }))} />
+
+      {/* Modal confirmar repintado en grupo */}
+      {repintar.open && (
+        <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.6)', zIndex: 1070 }}
+          onClick={e => { if (e.target === e.currentTarget && !repintar.aplicando) cancelarRepintar(); }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content shadow">
+              <div className="modal-header bg-warning text-dark">
+                <h5 className="modal-title">
+                  <i className="bi bi-palette me-2"></i>Repintar eventos en grupo
+                </h5>
+                <button className="btn-close" disabled={repintar.aplicando} onClick={cancelarRepintar}></button>
+              </div>
+              <div className="modal-body">
+                <p className="mb-2">
+                  Se repintarán <strong>todos los eventos que cumplan los filtros activos</strong> (todas las fechas):
+                </p>
+                <ul className="small text-muted mb-3">
+                  {filtroTipo.length > 0 && <li>Tipo: {filtroTipo.map(id => tipos.find(t => t.id === id)?.nombre || id).join(', ')}</li>}
+                  {filtroArea.length > 0 && <li>Área: {filtroArea.map(c => areas.find(a => a.codigo_area === c)?.nombre_area || c).join(', ')}</li>}
+                  {filtroCong.length > 0 && <li>Congregación: {filtroCong.map(c => congregaciones.find(x => x.codigo === c)?.nombre || c).join(', ')}</li>}
+                  {filtroDescripcion.trim() && <li>Descripción contiene: “{filtroDescripcion.trim()}”</li>}
+                </ul>
+                <div className="d-flex align-items-center gap-2 mb-2">
+                  <span>Nuevo color:</span>
+                  <span className="rounded border" style={{ width: 20, height: 20, background: repintar.color }}></span>
+                  <code>{repintar.color}</code>
+                </div>
+                {repintar.cargando ? (
+                  <div className="text-muted small"><Spinner /> Calculando…</div>
+                ) : (
+                  <div className="alert alert-warning py-2 small mb-0">
+                    Se repintarán <strong>{repintar.total}</strong> evento(s). Esta acción es en grupo.
+                  </div>
+                )}
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-outline-secondary" disabled={repintar.aplicando}
+                  onClick={cancelarRepintar}>Cancelar</button>
+                <button type="button" className="btn btn-warning" disabled={repintar.aplicando || repintar.cargando || repintar.total === 0}
+                  onClick={confirmarRepintar}>
+                  {repintar.aplicando ? 'Aplicando…' : 'Repintar'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </MainLayout>
+  );
+}
+
+// ── Selector de color compacto (paleta + color nativo) ─────────────────────
+function SelectorColor({ value, onChange }) {
+  const [abierto, setAbierto] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const cerrar = (e) => { if (ref.current && !ref.current.contains(e.target)) setAbierto(false); };
+    document.addEventListener('mousedown', cerrar);
+    return () => document.removeEventListener('mousedown', cerrar);
+  }, []);
+
+  return (
+    <div ref={ref} className="position-relative d-flex align-items-center gap-2">
+      <span className="small fw-semibold text-muted">Pintar Con:</span>
+      <div className="form-control form-control-sm d-flex align-items-center gap-2"
+        style={{ cursor: 'pointer', width: 90, height: '31px' }}
+        onClick={() => setAbierto(a => !a)} title="Elegir color para repintar en grupo">
+        {value
+          ? <span className="rounded border" style={{ width: 14, height: 14, background: value }}></span>
+          : <span className="text-muted small">—</span>}
+        <i className="bi bi-caret-down-fill ms-auto small text-muted"></i>
+      </div>
+      {abierto && (
+        <div className="dropdown-menu show p-2" style={{ zIndex: 1080 }}>
+          <div className="d-flex flex-wrap gap-1" style={{ width: 176 }}>
+            {COLORES.map(c => (
+              <button key={c} type="button"
+                className="btn p-0 border rounded"
+                style={{ width: 24, height: 24, background: c,
+                         boxShadow: value === c ? '0 0 0 3px rgba(0,0,0,0.25)' : 'none' }}
+                title={c}
+                onClick={() => { setAbierto(false); onChange(c); }} />
+            ))}
+            <input type="color" value={value || COLOR_DEFECTO}
+              style={{ width: 24, height: 24, padding: 0, border: '1px solid #ced4da', background: 'none' }}
+              title="Color personalizado"
+              onChange={e => onChange(e.target.value)} />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
 // ── Subcomponentes de vista ────────────────────────────────────────────────
 
-function Listado({ eventos, onEditar, canEdit, canDel, eliminar }) {
+function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe }) {
   const ordenados = [...eventos].sort((a, b) =>
     (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')));
   if (!ordenados.length) {
@@ -793,7 +1005,7 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar }) {
             <tr key={ev.id}>
               <td>{formatDate(ev.fecha)}</td>
               <td className="font-monospace">{fmtHora(ev.hora)}</td>
-              <td><span className="badge" style={{ background: ev.tipo_evento_color, color: '#fff' }}>{ev.tipo_evento_nombre}</span></td>
+              <td><span className="badge" style={{ background: colorDe(ev), color: '#fff' }}>{ev.tipo_evento_nombre}</span></td>
               <td>{ev.area_nombre || ev.area}</td>
               <td>{ev.congregacion_nombre || ev.congregacion}</td>
               <td className="fw-semibold">{ev.descripcion}</td>
@@ -814,7 +1026,7 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar }) {
   );
 }
 
-function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd, onEditar, onVerDia }) {
+function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd, onEditar, onVerDia, colorDe }) {
   const y = fecha.getFullYear();
   return (
     <div className="row g-3 p-3">
@@ -861,7 +1073,7 @@ function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd, onEditar, onVe
                         </span>
                         <div className="d-flex justify-content-center gap-1" style={{ height: 6 }}>
                           {evs.slice(0, 3).map(ev => (
-                            <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: ev.tipo_evento_color }} />
+                            <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: colorDe(ev) }} />
                           ))}
                         </div>
                       </div>
@@ -942,7 +1154,7 @@ function VistaSemana({ fecha, porDia, chip, abrirNuevo, canAdd, onVerDia, onDrop
   );
 }
 
-function VistaDia({ fecha, eventos, abrirNuevo, onEditar, canAdd, onDrop, canMover }) {
+function VistaDia({ fecha, eventos, abrirNuevo, onEditar, canAdd, onDrop, canMover, colorDe }) {
   const esHoy = mismoDia(fecha, new Date());
   return (
     <div className="p-3"
@@ -980,7 +1192,7 @@ function VistaDia({ fecha, eventos, abrirNuevo, onEditar, canAdd, onDrop, canMov
                 <tr key={ev.id} onClick={() => onEditar(ev)} style={{ cursor: 'pointer' }}>
                   <td className="font-monospace">{fmtHora(ev.hora)}</td>
                   <td>
-                    <span className="badge" style={{ background: ev.tipo_evento_color, color: '#fff' }}>
+                    <span className="badge" style={{ background: colorDe(ev), color: '#fff' }}>
                       {ev.tipo_evento_icono && <i className={`bi ${ev.tipo_evento_icono} me-1`}></i>}
                       {ev.tipo_evento_nombre}
                     </span>
