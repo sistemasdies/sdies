@@ -149,9 +149,6 @@ export default function CuentasPage() {
     const codigo = e.target.value;
     const idioma = idiomas.find(i => i.CodIdioma === codigo);
     if (!codigo || codigo === idiomaActivo || !idioma) return;
-    if (!window.confirm(
-      `¿Cambiar TODAS las descripciones del plan de cuentas a "${idioma.Idioma}"?\n\n` +
-      'Esto afecta a todos los usuarios y a los módulos que muestran cuentas.')) return;
     setCambiandoIdioma(true);
     try {
       await activarIdioma(codigo);

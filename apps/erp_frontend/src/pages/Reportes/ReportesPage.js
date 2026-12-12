@@ -6,13 +6,12 @@ import { getBalanceGeneral, getEstadoResultados, getBalanceComprobacion } from '
 import { getComprobantes } from '../../api/comprobantes';
 import { getCuentas } from '../../api/cuentas';
 import { getCentrosCosto } from '../../api/centrosCosto';
+import { getDatosGenerales } from '../../api/datosGenerales';
 import { formatMoney } from '../../utils/formato';
 import toast from 'react-hot-toast';
 import Spinner from '../../components/common/Spinner';
 import { usePerm } from '../../hooks/usePerm';
 import { usePreferencias } from '../../hooks/usePreferencias';
-
-const CLASE_BG = { A:'rgba(25,135,84,0.2)', P:'rgba(220,53,69,0.2)', T:'rgba(13,110,253,0.2)', I:'rgba(253,126,20,0.2)', G:'rgba(108,117,125,0.2)' };
 
 const NIVELES = [
   { valor:'1', label:'1 Principal' },
@@ -20,7 +19,7 @@ const NIVELES = [
   { valor:'3', label:'3 Mayor' },
   { valor:'4', label:'4 Detalle' },
   { valor:'5', label:'5 Centro de Costos' },
-  { valor:'6', label:'6 Código' },
+  { valor:'6', label:'6 Tercero' },
 ];
 
 const NIVEL_ESTILO = {
@@ -44,14 +43,17 @@ export default function ReportesPage() {
   const [cuenta,  setCuenta]  = useState([]);
   const [centro,  setCentro]  = useState([]);
   const [mostrarCeros, setMostrarCeros] = useState(false);
+  const [mostrarCuenta, setMostrarCuenta] = useState(true);
   const [opciones, setOpciones] = useState({ comprobantes:[], cuentas:[], centros:[] });
   const [dataR,   setDataR]   = useState(null);
   const [loading, setLoading] = useState(false);
+  const [org,     setOrg]     = useState(null);
 
   useEffect(() => {
     getComprobantes().then(r => setOpciones(o => ({ ...o, comprobantes:r.data.results || r.data }))).catch(()=>{});
     getCuentas({ page_size: 10000 }).then(r => setOpciones(o => ({ ...o, cuentas:r.data.results || r.data }))).catch(()=>{});
     getCentrosCosto().then(r => setOpciones(o => ({ ...o, centros:r.data.results || r.data }))).catch(()=>{});
+    getDatosGenerales().then(r => setOrg(r.data)).catch(()=>{});
   }, []);
 
   // Rehidratar desde preferencias una vez cargadas
@@ -113,6 +115,197 @@ export default function ReportesPage() {
   const filaVisible = (r) => (niveles.length === 0 || niveles.includes(r.nivel)) && (mostrarCeros || !filaEsCero(r));
   const tamanioNivel = (n) => `${[16, 14.5, 14, 13.5, 13, 12.5][Math.min(5, Math.max(0, (parseInt(n, 10) || 1) - 1))]}px`;
 
+  // ── Impresión / PDF (A4) ──────────────────────────────────────────────
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  const filaVer = (r) => (niveles.length === 0 || niveles.includes(r.nivel)) && (mostrarCeros || !filaEsCero(r));
+
+  const CSS_PRINT = `
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: 11px; color: #111; }
+    table.pagina { width: 100%; border-collapse: collapse; margin: 0; }
+    table.pagina thead { display: table-header-group; }
+    table.pagina tfoot { display: table-footer-group; }
+    td.ph, td.pb, td.pf { border: none; padding: 0; }
+    table.pagina > tbody > tr { break-inside: auto; page-break-inside: auto; }
+    .enc { border-bottom: 2px solid #444; padding-bottom: 3mm; margin-bottom: 4mm; }
+    .enc-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+    .enc-logo { justify-self: start; }
+    .enc-logo img { max-height: 14mm; max-width: 36mm; object-fit: contain; display: block; }
+    .enc-nit { font-size: 9px; color: #333; margin-top: 1mm; }
+    .enc-nombre { font-size: 16px; font-weight: 700; text-align: center; }
+    .enc-titulo { font-size: 14px; font-weight: 600; text-align: center; margin-top: 2mm; }
+    .enc-fecha { font-size: 11px; color: #444; text-align: center; margin-top: 1mm; }
+    .pie { border-top: 1px solid #999; padding-top: 2mm; margin-top: 4mm; font-size: 9px; color: #333; text-align: center; }
+    .ecuacion { text-align: center; font-size: 11px; margin: 0 0 12px; }
+    h2 { font-size: 12.5px; margin: 12px 0 4px; break-after: avoid; page-break-after: avoid; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    th, td { border: 1px solid #888; padding: 3px 6px; }
+    th { background: #e9ecef; text-align: left; }
+    code { font-size: 10px; }
+    .num { text-align: right; white-space: nowrap; }
+    .tot td { font-weight: bold; background: #f1f3f5; }
+    .seccion { break-inside: avoid; page-break-inside: avoid; }
+    .seccion.partible { break-inside: auto; page-break-inside: auto; }
+  `;
+
+  const tablaSimple = (filas, total, etiquetaTotal) => `
+    <table>
+      <thead><tr>${mostrarCuenta ? '<th>Código</th>' : ''}<th>Descripción</th><th class="num">Saldo</th></tr></thead>
+      <tbody>
+        ${(filas || []).map(c => {
+          const pad = c.nivel ? (c.nivel - 1) * 12 : 0;
+          const bold = c.es_padre ? 'font-weight:600;' : '';
+          return `<tr>
+            ${mostrarCuenta ? `<td><code>${esc(c.codigo)}</code></td>` : ''}
+            <td style="padding-left:${pad}px;${bold}">${esc(c.descripcion)}</td>
+            <td class="num" style="${bold}">${esc(formatMoney(c.saldo))}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+      <tfoot><tr class="tot">
+        <td colspan="${mostrarCuenta ? 2 : 1}">${esc(etiquetaTotal)}</td>
+        <td class="num">${esc(formatMoney(total))}</td>
+      </tr></tfoot>
+    </table>`;
+
+  const seccion = (titulo, color, filas, total, etiquetaTotal) => {
+    const partible = (filas && filas.length >= 4) ? ' partible' : '';
+    return `
+    <section class="seccion${partible}">
+      <h2 style="border-left:6px solid ${color};padding-left:8px;">${esc(titulo)}</h2>
+      ${tablaSimple(filas, total, etiquetaTotal)}
+    </section>`;
+  };
+
+  const TITULOS = {
+    balance_general: 'Balance General',
+    estado_resultados: 'Estado de Resultados',
+    balance_comprobacion: 'Balance de Comprobación',
+  };
+
+  const buildHtml = () => {
+    const titulo = TITULOS[tipo] || 'Reporte';
+    const orgNombre = esc(org?.NombreOrganizacion || '');
+    const orgNit    = esc(org?.NIT || '');
+    const orgLogo   = org?.LogoDeLaOrganizacion || '';
+    const piePartes = [org?.direccion, org?.email, org?.telefono]
+      .map(x => String(x || '').trim()).filter(Boolean).map(esc);
+
+    const fechaTexto = tipo === 'balance_general'
+      ? `Al ${esc(hasta)}`
+      : `Desde ${esc(desde)} hasta ${esc(hasta)}`;
+
+    const encabezado = `
+      <div class="enc">
+        <div class="enc-top">
+          <div class="enc-logo">
+            ${orgLogo ? `<img id="logo-org" src="${esc(orgLogo)}" alt="Logo">` : ''}
+            ${orgNit ? `<div class="enc-nit">NIT: ${orgNit}</div>` : ''}
+          </div>
+          <div class="enc-nombre">${orgNombre}</div>
+          <div></div>
+        </div>
+        <div class="enc-titulo">${esc(titulo)}</div>
+        <div class="enc-fecha">${fechaTexto}</div>
+      </div>`;
+
+    const pie = `<div class="pie">${piePartes.join(' &nbsp;|&nbsp; ')}</div>`;
+    let cuerpo = '';
+
+    if (tipo === 'balance_general') {
+      cuerpo = `
+        <div class="ecuacion">Activos ${esc(formatMoney(dataR.total_activos))} = Pasivos ${esc(formatMoney(dataR.total_pasivos))} + Patrimonio ${esc(formatMoney(dataR.total_patrimonio))} + Ingresos ${esc(formatMoney(dataR.ingresos))} - Gastos ${esc(formatMoney(dataR.gastos))}</div>
+        ${seccion('ACTIVOS — Clase 1', '#198754', dataR.activos, dataR.total_activos, 'Total Activos')}
+        ${seccion('PASIVOS — Clase 2', '#dc3545', dataR.pasivos, dataR.total_pasivos, 'Total Pasivos')}
+        ${seccion('PATRIMONIO — Clase 3', '#0d6efd', dataR.patrimonio, dataR.total_patrimonio, 'Total Patrimonio')}
+        ${seccion('INGRESOS — Clase 4', '#0dcaf0', dataR.ingresos_rows, dataR.ingresos, 'Total Ingresos')}
+        ${seccion('GASTOS — Clase 5', '#6c757d', dataR.gastos_rows, dataR.gastos, 'Total Gastos')}
+      `;
+    } else if (tipo === 'estado_resultados') {
+      const util = dataR.utilidad;
+      cuerpo = `
+        ${seccion('INGRESOS — Clase 4', '#0dcaf0', dataR.ingresos_rows, dataR.ingresos, 'Total Ingresos')}
+        ${seccion('GASTOS — Clase 5', '#6c757d', dataR.gastos_rows, dataR.gastos, 'Total Gastos')}
+        <table>
+          <tr class="tot">
+            <td>${util >= 0 ? 'UTILIDAD DEL PERÍODO' : 'PÉRDIDA DEL PERÍODO'}</td>
+            <td class="num">${esc(formatMoney(util))}</td>
+          </tr>
+        </table>
+      `;
+    } else {
+      const filas = (dataR.rows || []).filter(filaVer);
+      const filaTotales = dataR.totales ? `<tr class="tot">
+        <td colspan="${mostrarCuenta ? 2 : 1}">TOTALES</td>
+        <td class="num">${esc(formatMoney(dataR.totales.anterior))}</td>
+        <td class="num">${esc(formatMoney(dataR.totales.debitos))}</td>
+        <td class="num">${esc(formatMoney(dataR.totales.creditos))}</td>
+        <td class="num">${esc(formatMoney(dataR.totales.saldo))}</td>
+      </tr>` : '';
+      cuerpo = `
+        <table>
+          <thead><tr>
+            ${mostrarCuenta ? '<th>Cuenta</th>' : ''}
+            <th>Descripción</th>
+            <th class="num">Saldo Anterior</th><th class="num">Débitos</th>
+            <th class="num">Créditos</th><th class="num">Nuevo Saldo</th>
+          </tr></thead>
+          <tbody>
+            ${filas.map(r => `<tr>
+              ${mostrarCuenta ? `<td><code>${esc(r.codigo)}</code></td>` : ''}
+              <td>${esc(r.descripcion)}</td>
+              <td class="num">${esc(formatMoney(r.anterior))}</td>
+              <td class="num">${esc(formatMoney(r.debitos))}</td>
+              <td class="num">${esc(formatMoney(r.creditos))}</td>
+              <td class="num">${esc(formatMoney(r.saldo))}</td>
+            </tr>`).join('')}
+            ${filaTotales}
+          </tbody>
+        </table>
+      `;
+    }
+
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title><style>${CSS_PRINT}</style></head><body><table class="pagina"><thead><tr><td class="ph">${encabezado}</td></tr></thead><tbody><tr><td class="pb">${cuerpo}</td></tr></tbody><tfoot><tr><td class="pf">${pie}</td></tr></tfoot></table></body></html>`;
+  };
+
+  const imprimirPDF = () => {
+    if (!dataR) { toast.error('Primero genere el reporte'); return; }
+    const win = window.open('', '_blank', 'width=1000,height=750');
+    if (!win) { toast.error('Permita las ventanas emergentes para generar el PDF'); return; }
+    win.document.open();
+    win.document.write(buildHtml());
+    win.document.close();
+    const lanzar = () => { win.focus(); win.print(); };
+    const logo = win.document.getElementById('logo-org');
+    if (logo && !logo.complete) {
+      logo.onload = () => setTimeout(lanzar, 100);
+      logo.onerror = () => setTimeout(lanzar, 100);
+      setTimeout(lanzar, 2000); // respaldo por si la imagen tarda en cargar
+    } else {
+      setTimeout(lanzar, 250);
+    }
+  };
+
+  // Fila de Balance General / Estado de Resultados: indenta según nivel y
+  // resalta los renglones de cuentas superiores (padre).
+  const filaCuenta = (c) => {
+    const pad = c.nivel ? (c.nivel - 1) * 14 : 0;
+    const bold = c.es_padre ? 'fw-semibold' : '';
+    return (
+      <tr key={c.codigo} className={bold}>
+        {mostrarCuenta && <td><code className="small">{c.codigo}</code></td>}
+        <td className="small" style={{ paddingLeft: pad }}>{c.descripcion}</td>
+        <td className={`text-end small ${bold}`}>{formatMoney(c.saldo)}</td>
+      </tr>
+    );
+  };
+
   return (
     <MainLayout>
       <TopBar title="Reportes Financieros" />
@@ -153,9 +346,21 @@ export default function ReportesPage() {
                 </div>
               )}
               <div className="col-md-2">
-                <button className="btn btn-success w-100" onClick={generar} disabled={loading || !canAdd}>
-                  <i className="bi bi-play-fill me-1"></i>Generar
-                </button>
+                <div className="form-check mb-2">
+                  <input className="form-check-input" type="checkbox" id="mostrar-cuenta"
+                    checked={mostrarCuenta} onChange={e => setMostrarCuenta(e.target.checked)} />
+                  <label className="form-check-label small fw-semibold" htmlFor="mostrar-cuenta">
+                    Mostrar Cuenta
+                  </label>
+                </div>
+                <div className="d-flex gap-2">
+                  <button className="btn btn-success" style={{ width: '45%' }} onClick={generar} disabled={loading || !canAdd}>
+                    Generar
+                  </button>
+                  <button className="btn btn-danger" style={{ width: '45%' }} onClick={imprimirPDF} disabled={!dataR || loading}>
+                    PDF
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -249,17 +454,11 @@ export default function ReportesPage() {
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
                       <tbody>
-                        {(dataR.activos||[]).map(c => (
-                          <tr key={c.codigo}>
-                            <td><code className="small">{c.codigo}</code></td>
-                            <td className="small">{c.descripcion}</td>
-                            <td className="text-end small fw-semibold">{formatMoney(c.saldo)}</td>
-                          </tr>
-                        ))}
+                        {(dataR.activos||[]).map(filaCuenta)}
                       </tbody>
                       <tfoot className="table-success fw-bold">
                         <tr>
-                          <td colSpan={2}>Total Activos</td>
+                          <td colSpan={mostrarCuenta ? 2 : 1}>Total Activos</td>
                           <td className="text-end">{formatMoney(dataR.total_activos)}</td>
                         </tr>
                       </tfoot>
@@ -277,17 +476,11 @@ export default function ReportesPage() {
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
                       <tbody>
-                        {(dataR.pasivos||[]).map(c => (
-                          <tr key={c.codigo}>
-                            <td><code className="small">{c.codigo}</code></td>
-                            <td className="small">{c.descripcion}</td>
-                            <td className="text-end small fw-semibold">{formatMoney(c.saldo)}</td>
-                          </tr>
-                        ))}
+                        {(dataR.pasivos||[]).map(filaCuenta)}
                       </tbody>
                       <tfoot className="table-danger fw-bold">
                         <tr>
-                          <td colSpan={2}>Total Pasivos</td>
+                          <td colSpan={mostrarCuenta ? 2 : 1}>Total Pasivos</td>
                           <td className="text-end">{formatMoney(dataR.total_pasivos)}</td>
                         </tr>
                       </tfoot>
@@ -305,17 +498,11 @@ export default function ReportesPage() {
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
                       <tbody>
-                        {(dataR.patrimonio||[]).map(c => (
-                          <tr key={c.codigo}>
-                            <td><code className="small">{c.codigo}</code></td>
-                            <td className="small">{c.descripcion}</td>
-                            <td className="text-end small fw-semibold">{formatMoney(c.saldo)}</td>
-                          </tr>
-                        ))}
+                        {(dataR.patrimonio||[]).map(filaCuenta)}
                       </tbody>
                       <tfoot className="table-primary fw-bold">
                         <tr>
-                          <td colSpan={2}>Total Patrimonio</td>
+                          <td colSpan={mostrarCuenta ? 2 : 1}>Total Patrimonio</td>
                           <td className="text-end">{formatMoney(dataR.total_patrimonio)}</td>
                         </tr>
                       </tfoot>
@@ -335,17 +522,11 @@ export default function ReportesPage() {
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
                       <tbody>
-                        {(dataR.ingresos_rows||[]).map(c => (
-                          <tr key={c.codigo}>
-                            <td><code className="small">{c.codigo}</code></td>
-                            <td className="small">{c.descripcion}</td>
-                            <td className="text-end small fw-semibold">{formatMoney(c.saldo)}</td>
-                          </tr>
-                        ))}
+                        {(dataR.ingresos_rows||[]).map(filaCuenta)}
                       </tbody>
                       <tfoot className="table-info fw-bold">
                         <tr>
-                          <td colSpan={2}>Total Ingresos</td>
+                          <td colSpan={mostrarCuenta ? 2 : 1}>Total Ingresos</td>
                           <td className="text-end">{formatMoney(dataR.ingresos)}</td>
                         </tr>
                       </tfoot>
@@ -361,17 +542,11 @@ export default function ReportesPage() {
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
                       <tbody>
-                        {(dataR.gastos_rows||[]).map(c => (
-                          <tr key={c.codigo}>
-                            <td><code className="small">{c.codigo}</code></td>
-                            <td className="small">{c.descripcion}</td>
-                            <td className="text-end small fw-semibold">{formatMoney(c.saldo)}</td>
-                          </tr>
-                        ))}
+                        {(dataR.gastos_rows||[]).map(filaCuenta)}
                       </tbody>
                       <tfoot className="table-secondary fw-bold">
                         <tr>
-                          <td colSpan={2}>Total Gastos</td>
+                          <td colSpan={mostrarCuenta ? 2 : 1}>Total Gastos</td>
                           <td className="text-end">{formatMoney(dataR.gastos)}</td>
                         </tr>
                       </tfoot>
@@ -394,17 +569,11 @@ export default function ReportesPage() {
                 <div className="table-responsive" style={{maxHeight:350,overflowY:'auto'}}>
                   <table className="table table-sm mb-0">
                     <tbody>
-                      {(dataR.ingresos_rows||[]).map(c => (
-                        <tr key={c.codigo}>
-                          <td><code className="small">{c.codigo}</code></td>
-                          <td className="small">{c.descripcion}</td>
-                          <td className="text-end small">{formatMoney(c.saldo)}</td>
-                        </tr>
-                      ))}
+                      {(dataR.ingresos_rows||[]).map(filaCuenta)}
                     </tbody>
                     <tfoot className="table-info fw-bold">
                       <tr>
-                        <td colSpan={2}>Total Ingresos</td>
+                        <td colSpan={mostrarCuenta ? 2 : 1}>Total Ingresos</td>
                         <td className="text-end">{formatMoney(dataR.ingresos)}</td>
                       </tr>
                     </tfoot>
@@ -420,17 +589,11 @@ export default function ReportesPage() {
                 <div className="table-responsive" style={{maxHeight:350,overflowY:'auto'}}>
                   <table className="table table-sm mb-0">
                     <tbody>
-                      {(dataR.gastos_rows||[]).map(c => (
-                        <tr key={c.codigo}>
-                          <td><code className="small">{c.codigo}</code></td>
-                          <td className="small">{c.descripcion}</td>
-                          <td className="text-end small">{formatMoney(c.saldo)}</td>
-                        </tr>
-                      ))}
+                      {(dataR.gastos_rows||[]).map(filaCuenta)}
                     </tbody>
                     <tfoot className="table-secondary fw-bold">
                       <tr>
-                        <td colSpan={2}>Total Gastos</td>
+                        <td colSpan={mostrarCuenta ? 2 : 1}>Total Gastos</td>
                         <td className="text-end">{formatMoney(dataR.gastos)}</td>
                       </tr>
                     </tfoot>
@@ -466,10 +629,8 @@ export default function ReportesPage() {
               <table className="table table-sm table-hover mb-0">
                 <thead>
                   <tr>
-                    <th style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Cedula</th>
+                    {mostrarCuenta && <th style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Cuenta</th>}
                     <th style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Descripción</th>
-                    <th className="text-center" style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Niv.</th>
-                    <th className="text-center" style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Clase</th>
                     <th className="text-end" style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Saldo Anterior</th>
                     <th className="text-end" style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Débitos</th>
                     <th className="text-end" style={{ backgroundColor:'#006064', color:'#fff', fontSize:'0.95rem' }}>Créditos</th>
@@ -506,24 +667,16 @@ export default function ReportesPage() {
                       <tr key={`${r.tipo}-${r.codigo}-${i}`}
                         className={r.es_padre ? 'fw-semibold' : ''}
                         style={estiloFila}>
+                        {mostrarCuenta && (
                         <td style={{ ...bgCelda, color: cBase }}>
                           <span style={{ paddingLeft: padCodigo }}>
                             <code className="small" style={{ fontStyle: it }}>{r.codigo}</code>
                           </span>
                         </td>
+                        )}
                         <td className="small" style={{ paddingLeft: indentDesc * 16 + 4, fontStyle: it, ...bgCelda, color: cBase }}>
                           {esSin && <i className="bi bi-dash-circle me-1"></i>}
                           {r.descripcion} {esSin && <em className="text-muted">(sin dato asignado)</em>}
-                        </td>
-                        <td className="text-center" style={{ ...bgCelda, color: cBase }}>
-                          <span className={`badge ${esDetalle ? 'bg-secondary' : 'bg-dark'}`}>{r.nivel}</span>
-                        </td>
-                        <td className="text-center" style={{ ...bgCelda, color: cBase }}>
-                          {r.clase ? (
-                            <span className="badge" style={{ backgroundColor: CLASE_BG[r.clase] || 'rgba(0,0,0,0.1)', color: '#000000' }}>
-                              {r.clase}
-                            </span>
-                          ) : <span className="text-muted">—</span>}
                         </td>
                         <td className={`text-end ${r.anterior < 0 ? 'text-danger' : ''}`} style={{ fontSize: fs, fontStyle: it, ...bgCelda, color: cAnterior }}>
                           {esDetalle ? formatMoney(r.anterior) : <strong>{formatMoney(r.anterior)}</strong>}
@@ -540,7 +693,7 @@ export default function ReportesPage() {
                 {dataR.totales && (
                   <tfoot className="table-dark">
                     <tr>
-                      <td colSpan={4}>TOTALES</td>
+                      <td colSpan={mostrarCuenta ? 2 : 1}>TOTALES</td>
                       <td className={`text-end ${dataR.totales.anterior < 0 ? 'text-danger' : ''}`}>
                         {formatMoney(dataR.totales.anterior)}
                       </td>
