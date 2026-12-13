@@ -9,9 +9,15 @@ import PageHeader from '../../components/common/PageHeader';
 import Spinner from '../../components/common/Spinner';
 import EmptyState from '../../components/common/EmptyState';
 import SelectorCongregacion from '../../components/common/SelectorCongregacion';
+import SelectorMembresia from '../../components/common/SelectorMembresia';
 import MultiSelect from '../../components/common/MultiSelect';
+import ModalVisorFoto from '../../components/common/ModalVisorFoto';
+import FotosAsistencia from './FotosAsistencia';
 import { usePerm } from '../../hooks/usePerm';
-import { getAsistencias, createAsistencia, updateAsistencia, deleteAsistencia } from '../../api/actividades';
+import {
+  getAsistencias, createAsistencia, updateAsistencia, deleteAsistencia,
+  getPredicadoresAsistencia,
+} from '../../api/actividades';
 import { getCongregaciones } from '../../api/congregaciones';
 import { formatDate } from '../../utils/formato';
 import toast from 'react-hot-toast';
@@ -19,8 +25,15 @@ import toast from 'react-hot-toast';
 const PAGE_SIZE = 50;
 const FORM_VACIO = {
   id: '', fecha: '', congregacion: '', creyentes: 0, simpatizantes: 0,
-  visitas: 0, ninos: 0, online: 0, tema_predicacion: '', comentarios: '',
+  visitas: 0, ninos: 0, online: 0, tema_predicacion: '',
+  predicador: '', predicador_cedula: '', predicador_nombre: '', comentarios: '',
 };
+
+// Iconos de la columna Fotos del listado (mismo orden que en el modal).
+const FOTOS_LISTADO = [
+  { tipo: 'grupo', titulo: 'Grupo en el culto' },
+  { tipo: 'predicador', titulo: 'Área del predicador' },
+];
 
 const COLUMNAS_LINEAS = [
   { value: 'creyentes', label: 'Creyentes' },
@@ -70,10 +83,12 @@ export default function AsistenciaPage() {
 
   const [congregaciones, setCongregaciones] = useState([]);
   const [selectorCong, setSelectorCong] = useState(false);
+  const [selectorPredicador, setSelectorPredicador] = useState(false);
   const [modalGrafico, setModalGrafico] = useState(false);
   const [tipoGrafico, setTipoGrafico] = useState('barras');
   const [columnasLineas, setColumnasLineas] = useState(['subtotal']);
   const [datosGraficoLista, setDatosGraficoLista] = useState([]);
+  const [visor, setVisor] = useState({ url: '', titulo: '' });
 
   const buildBaseParams = useCallback(() => {
     const params = {};
@@ -145,6 +160,9 @@ export default function AsistenciaPage() {
       ninos: a.ninos || 0,
       online: a.online || 0,
       tema_predicacion: a.tema_predicacion || '',
+      predicador: a.predicador || '',
+      predicador_cedula: a.predicador_cedula || '',
+      predicador_nombre: a.predicador_nombre || '',
       comentarios: a.comentarios || '',
     });
     setModal(true);
@@ -167,6 +185,7 @@ export default function AsistenciaPage() {
         ninos: parseInt(form.ninos, 10) || 0,
         online: parseInt(form.online, 10) || 0,
         tema_predicacion: form.tema_predicacion,
+        predicador: form.predicador || null,
         comentarios: form.comentarios,
       };
       if (editando) {
@@ -194,6 +213,29 @@ export default function AsistenciaPage() {
     } catch {
       toast.error('No se pudo eliminar');
     }
+  };
+
+  const setPredicador = (item) => {
+    setForm(f => ({
+      ...f,
+      predicador: item.id,
+      predicador_cedula: item.tercero?.cedula || '',
+      predicador_nombre: item.nombre_completo || '',
+    }));
+  };
+
+  const limpiarPredicador = () => {
+    setForm(f => ({
+      ...f, predicador: '', predicador_cedula: '', predicador_nombre: '',
+    }));
+  };
+
+  // Tras subir/eliminar una foto, refresca el registro en edición y su fila.
+  const actualizarFotos = (a) => {
+    setEditando(a);
+    setLista(l => l.map(x => (x.id === a.id
+      ? { ...x, foto_grupo: a.foto_grupo, foto_predicador: a.foto_predicador }
+      : x)));
   };
 
   const totalPaginas = Math.ceil(total / PAGE_SIZE);
@@ -376,7 +418,7 @@ export default function AsistenciaPage() {
             <label className="form-label small fw-semibold">Buscar</label>
             <div className="input-group input-group-sm">
               <span className="input-group-text"><i className="bi bi-search"></i></span>
-              <input className="form-control" placeholder="Tema o congregación..."
+              <input className="form-control" placeholder="Tema, predicador o congregación..."
                 value={busqueda} onChange={e => { setBusqueda(e.target.value); setPagina(1); }} />
               {busqueda && (
                 <button className="btn btn-outline-secondary" onClick={() => { setBusqueda(''); setPagina(1); }}>
@@ -429,6 +471,8 @@ export default function AsistenciaPage() {
                       <th style={{ cursor: 'pointer', whiteSpace: 'nowrap', width: '1%' }} onClick={() => cambiarOrden('congregacion')}>
                         Congregación {iconoOrden('congregacion')}
                       </th>
+                      <th>Predicador</th>
+                      <th className="text-center" style={{ width: '1%' }}>Fotos</th>
                       <th className="text-end" style={{ width: '6%' }}>Creyentes</th>
                       <th className="text-end" style={{ width: '6%' }}>Simpatizantes</th>
                       <th className="text-end" style={{ width: '6%' }}>Visitas</th>
@@ -456,6 +500,22 @@ export default function AsistenciaPage() {
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <code className="me-1">{a.congregacion}</code>
                           <span className="small">{a.congregacion_nombre}</span>
+                        </td>
+                        <td className="small">
+                          {a.predicador ? `${a.predicador_cedula} — ${a.predicador_nombre}` : '—'}
+                        </td>
+                        <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                          {FOTOS_LISTADO.map(({ tipo, titulo }) => {
+                            const url = a[`foto_${tipo}`];
+                            return (
+                              <button key={tipo} type="button" disabled={!url}
+                                className={`btn btn-sm btn-link p-0 me-2 ${url ? 'text-success' : 'text-secondary opacity-50'}`}
+                                title={url ? `Ver foto: ${titulo}` : `Sin foto: ${titulo}`}
+                                onClick={() => setVisor({ url, titulo })}>
+                                <i className={`bi ${url ? 'bi-camera-fill' : 'bi-camera'}`}></i>
+                              </button>
+                            );
+                          })}
                         </td>
                         <td className="text-end">{a.creyentes}</td>
                         <td className="text-end">{a.simpatizantes}</td>
@@ -528,6 +588,28 @@ export default function AsistenciaPage() {
                         </button>
                       </div>
                     </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label small fw-semibold">Predicador</label>
+                      <div className="input-group">
+                        <input className="form-control" readOnly
+                          value={form.predicador ? `${form.predicador_cedula} — ${form.predicador_nombre}` : ''}
+                          placeholder="Seleccione un miembro (opcional)" />
+                        <button type="button" className="btn btn-outline-success" onClick={() => setSelectorPredicador(true)}>
+                          <i className="bi bi-search"></i>
+                        </button>
+                        {form.predicador && (
+                          <button type="button" className="btn btn-outline-secondary" onClick={limpiarPredicador}
+                            title="Quitar predicador">
+                            <i className="bi bi-x"></i>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label small fw-semibold">Tema de predicación</label>
+                      <input type="text" maxLength={50} className="form-control"
+                        value={form.tema_predicacion} onChange={e => setForm(f => ({ ...f, tema_predicacion: e.target.value }))} />
+                    </div>
                     <div className="col-6 col-md-3">
                       <label className="form-label small fw-semibold">Creyentes</label>
                       <input type="number" min="0" className="form-control"
@@ -553,15 +635,21 @@ export default function AsistenciaPage() {
                       <input type="number" min="0" className="form-control"
                         value={form.online} onChange={e => setForm(f => ({ ...f, online: e.target.value }))} />
                     </div>
-                    <div className="col-12 col-md-6">
-                      <label className="form-label small fw-semibold">Tema de predicación</label>
-                      <input type="text" maxLength={50} className="form-control"
-                        value={form.tema_predicacion} onChange={e => setForm(f => ({ ...f, tema_predicacion: e.target.value }))} />
-                    </div>
-                    <div className="col-12">
+                    <div className="col-12 col-md-9">
                       <label className="form-label small fw-semibold">Comentarios</label>
                       <input type="text" maxLength={200} className="form-control"
                         value={form.comentarios} onChange={e => setForm(f => ({ ...f, comentarios: e.target.value }))} />
+                    </div>
+                    <div className="col-12">
+                      <label className="form-label small fw-semibold mb-2">Fotos</label>
+                      {editando ? (
+                        <FotosAsistencia asistencia={editando} onActualizada={actualizarFotos} />
+                      ) : (
+                        <div className="alert alert-light border small mb-0 py-2">
+                          <i className="bi bi-info-circle me-1"></i>
+                          Guarde primero la asistencia para agregar las fotos del grupo y del área del predicador.
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -637,6 +725,17 @@ export default function AsistenciaPage() {
         codigoInicial={form.congregacion}
         onCerrar={() => setSelectorCong(false)}
         onElegir={c => setForm(f => ({ ...f, congregacion: c.codigo }))} />
+
+      <SelectorMembresia
+        abierto={selectorPredicador}
+        cedulaInicial={form.predicador_cedula}
+        buscador={getPredicadoresAsistencia}
+        titulo="Buscar predicador"
+        onCerrar={() => setSelectorPredicador(false)}
+        onElegir={setPredicador} />
+
+      <ModalVisorFoto url={visor.url} titulo={visor.titulo}
+        onCerrar={() => setVisor({ url: '', titulo: '' })} />
     </MainLayout>
   );
 }

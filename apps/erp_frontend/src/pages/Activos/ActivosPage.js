@@ -52,6 +52,7 @@ export default function ActivosPage() {
   const [cropSrc, setCropSrc] = useState('');
   const [crop, setCrop] = useState();
   const [completedCrop, setCompletedCrop] = useState();
+  const [cropAspect, setCropAspect] = useState(4 / 3);
   const [showCrop, setShowCrop] = useState(false);
   const imgRef = useRef(null);
 
@@ -174,13 +175,32 @@ export default function ActivosPage() {
     setCropSrc(URL.createObjectURL(file));
     setCrop(undefined);
     setCompletedCrop(undefined);
+    setCropAspect(4 / 3);
     setShowCrop(true);
   };
 
+  const recorteCentrado = (image, aspect) => {
+    const { width, height } = image;
+    return centerCrop(
+      makeAspectCrop({ unit: 'px', width: Math.min(width, 320) }, aspect, width, height),
+      width,
+      height,
+    );
+  };
+
   const onImageLoad = (e) => {
-    const { width, height } = e.currentTarget;
-    const c = centerCrop(makeAspectCrop({ unit: 'px', width: Math.min(width, 320) }, 4 / 3, width, height), width, height);
+    const c = recorteCentrado(e.currentTarget, cropAspect);
     setCrop(c);
+    setCompletedCrop(c);
+  };
+
+  const alternarOrientacionRecorte = () => {
+    const nuevoAspecto = cropAspect === 4 / 3 ? 3 / 4 : 4 / 3;
+    setCropAspect(nuevoAspecto);
+    if (!imgRef.current) return;
+    const c = recorteCentrado(imgRef.current, nuevoAspecto);
+    setCrop(c);
+    setCompletedCrop(c);
   };
 
   const aplicarRecorteActivo = async () => {
@@ -448,7 +468,7 @@ export default function ActivosPage() {
 
                   {editando && (
                     <div className="mt-3">
-                      <div className="fw-semibold small mb-2">Fotos del activo (formato 4:3)</div>
+                      <div className="fw-semibold small mb-2">Fotos del activo (formato 4:3 o 3:4)</div>
                       <div className="d-flex flex-wrap gap-2 mb-2">
                         {fotos.map(f => (
                           <div key={f.id} className="position-relative border rounded" style={{ width: 120 }}>
@@ -469,7 +489,7 @@ export default function ActivosPage() {
                         <input type="file" className="d-none" accept="image/jpeg,image/png,image/webp"
                           onChange={subirFotoActivoUI} disabled={subiendoFoto} />
                       </label>
-                      <div className="form-text">Máx. 5 MB · JPG, PNG o WebP · se recomienda 4:3 (1024×768)</div>
+                      <div className="form-text">Máx. 5 MB · JPG, PNG o WebP · se recomienda 4:3 (1024×768) o 3:4 (768×1024)</div>
                     </div>
                   )}
                   {!editando && (
@@ -525,22 +545,32 @@ export default function ActivosPage() {
         </div>
       )}
 
-      {/* Modal de recorte de foto (formato 4×3) */}
+      {/* Modal de recorte de foto (formato horizontal 4×3 o vertical 3×4) */}
       {showCrop && cropSrc && (
         <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.6)', zIndex: 1060 }}>
           <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: 560 }}>
             <div className="modal-content shadow">
               <div className="modal-header bg-success text-white">
-                <h5 className="modal-title"><i className="bi bi-crop me-2"></i>Encuadrar foto (4×3)</h5>
+                <h5 className="modal-title">
+                  <i className="bi bi-crop me-2"></i>
+                  Encuadrar foto ({cropAspect === 4 / 3 ? '4×3' : '3×4'})
+                </h5>
                 <button type="button" className="btn-close btn-close-white" onClick={cancelarRecorteActivo}></button>
               </div>
               <div className="modal-body text-center">
-                <ReactCrop crop={crop} onChange={c => setCrop(c)} onComplete={c => setCompletedCrop(c)} aspect={4 / 3} minWidth={60}>
+                <ReactCrop crop={crop} onChange={c => setCrop(c)} onComplete={c => setCompletedCrop(c)} aspect={cropAspect} minWidth={60}>
                   <img ref={imgRef} src={cropSrc} alt="Recortar" onLoad={onImageLoad} style={{ maxHeight: '60vh', maxWidth: '100%' }} />
                 </ReactCrop>
-                <div className="form-text mt-2">Arrastra el cuadro para encuadrar la foto en formato 4×3.</div>
+                <div className="form-text mt-2">
+                  Arrastra el cuadro para encuadrar la foto. Girar cambia la orientación 90° entre 4×3 y 3×4.
+                </div>
               </div>
               <div className="modal-footer">
+                <button type="button" className="btn btn-outline-primary me-auto" onClick={alternarOrientacionRecorte}
+                  title="Girar el encuadre 90 grados">
+                  <i className="bi bi-arrow-clockwise me-1"></i>
+                  Girar a {cropAspect === 4 / 3 ? '3×4' : '4×3'}
+                </button>
                 <button type="button" className="btn btn-outline-secondary" onClick={cancelarRecorteActivo}>Cancelar</button>
                 <button type="button" className="btn btn-success" onClick={aplicarRecorteActivo}><i className="bi bi-check2 me-1"></i>Aplicar recorte</button>
               </div>

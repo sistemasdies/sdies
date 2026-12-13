@@ -21,6 +21,16 @@ export const getAsistencia    = (id)      => API.get(`/actividades/asistencias/$
 export const createAsistencia = (data)    => API.post('/actividades/asistencias/', data);
 export const updateAsistencia = (id, data) => API.put(`/actividades/asistencias/${id}/`, data);
 export const deleteAsistencia = (id)      => API.delete(`/actividades/asistencias/${id}/`);
+export const getPredicadoresAsistencia = (params) =>
+  API.get('/actividades/asistencias/predicadores/', { params });
+// tipo: 'grupo' (grupo en el culto) | 'predicador' (área del predicador)
+export const subirFotoAsistencia = (id, tipo, file) => {
+  const data = new FormData();
+  data.append('imagen', file);
+  return API.post(`/actividades/asistencias/${id}/foto/${tipo}/`, data);
+};
+export const eliminarFotoAsistencia = (id, tipo) =>
+  API.delete(`/actividades/asistencias/${id}/foto/${tipo}/`);
 
 // Acontecimientos
 export const getAcontecimientos   = (params)  => API.get('/actividades/acontecimientos/', { params });

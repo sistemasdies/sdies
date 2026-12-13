@@ -11,7 +11,7 @@ from django.db.models import F, Q
 from apps.actividades.models import Acontecimiento, FotoAcontecimiento, Asistencia, Visitacion
 from apps.actividades.serializers import (
     AcontecimientoSerializer, FotoAcontecimientoSerializer, AsistenciaSerializer, VisitacionSerializer,
-    ResponsableVisitacionSerializer,
+    MembresiaSelectorSerializer,
 )
 from apps.membresia.models import Membresia
 from apps.core.utils.pagination import StandardPagination
@@ -126,6 +126,30 @@ class CharInFilter(BaseInFilter, django_filters.CharFilter):
     pass
 
 
+def _membresias_para_selector(request):
+    """Membresías buscables sin aplicar el alcance de congregación del rol."""
+    qs = Membresia.objects.select_related('tercero').order_by(
+        'tercero__apellido1', 'tercero__nombre1')
+    term = (request.query_params.get('search') or '').strip()
+    if term:
+        qs = qs.filter(
+            Q(tercero__cedula__icontains=term)
+            | Q(tercero__nombre1__icontains=term)
+            | Q(tercero__nombre2__icontains=term)
+            | Q(tercero__apellido1__icontains=term)
+            | Q(tercero__apellido2__icontains=term)
+            | Q(tercero__razon_social__icontains=term)
+        )
+    return qs
+
+
+# Ranuras fijas de fotos de Asistencia: tipo -> (campo URL, campo public_id).
+FOTOS_ASISTENCIA = {
+    'grupo': ('foto_grupo', 'foto_grupo_public_id'),
+    'predicador': ('foto_predicador', 'foto_predicador_public_id'),
+}
+
+
 class AsistenciaFilter(django_filters.FilterSet):
     congregacion = CharInFilter(field_name='congregacion__codigo', lookup_expr='in')
     fecha__gte = django_filters.DateFilter(field_name='fecha', lookup_expr='gte')
@@ -143,10 +167,15 @@ class AsistenciaViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_class = AsistenciaFilter
-    search_fields = ['comentarios', 'tema_predicacion', 'congregacion__codigo', 'congregacion__nombre']
+    search_fields = [
+        'comentarios', 'tema_predicacion', 'congregacion__codigo', 'congregacion__nombre',
+        'predicador__tercero__cedula', 'predicador__tercero__nombre1',
+        'predicador__tercero__nombre2', 'predicador__tercero__apellido1',
+        'predicador__tercero__apellido2',
+    ]
     ordering_fields = ['fecha', 'congregacion', 'subtotal', 'total']
     ordering = ['-fecha', 'congregacion']
-    queryset = Asistencia.objects.all().select_related('congregacion')
+    queryset = Asistencia.objects.all().select_related('congregacion', 'predicador__tercero')
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -167,6 +196,17 @@ class AsistenciaViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
             )
         return qs
 
+    @action(detail=False, methods=['get'], url_path='predicadores')
+    def predicadores(self, request):
+        """Búsqueda de predicadores sin alcance de congregación."""
+        qs = _membresias_para_selector(request)
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            serializer = MembresiaSelectorSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = MembresiaSelectorSerializer(qs, many=True)
+        return Response(serializer.data)
+
     def perform_create(self, serializer):
         serializer.save()
         self._log('create', serializer.instance, before=None, after=self._snapshot(serializer.instance))
@@ -175,6 +215,70 @@ class AsistenciaViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
         before = self._snapshot(serializer.instance)
         serializer.save()
         self._log('update', serializer.instance, before=before, after=self._snapshot(serializer.instance))
+
+    @staticmethod
+    def _borrar_en_cloudinary(public_id):
+        if not public_id:
+            return
+        try:
+            cloudinary_service.eliminar_foto(public_id)
+        except Exception:
+            # Best-effort: la operación local no debe fallar por Cloudinary.
+            pass
+
+    @action(detail=True, methods=['post', 'delete'],
+            url_path=r'foto/(?P<tipo>grupo|predicador)',
+            parser_classes=[MultiPartParser, FormParser])
+    def foto(self, request, pk=None, tipo=None):
+        """Sube/reemplaza o elimina una de las dos fotos de la asistencia."""
+        asistencia = self.get_object()
+        campo_url, campo_public_id = FOTOS_ASISTENCIA[tipo]
+
+        if request.method == 'DELETE':
+            self._borrar_en_cloudinary(getattr(asistencia, campo_public_id))
+            setattr(asistencia, campo_url, '')
+            setattr(asistencia, campo_public_id, '')
+            asistencia.save(update_fields=[campo_url, campo_public_id, 'updated_at'])
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        archivo = request.FILES.get('imagen')
+        if not archivo:
+            return Response({'detail': 'Debe adjuntar una imagen en el campo "imagen".'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if archivo.size > 5 * 1024 * 1024:
+            return Response({'detail': 'La imagen no puede superar los 5 MB.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if archivo.content_type not in {'image/jpeg', 'image/png', 'image/webp'}:
+            return Response({'detail': 'Formato no permitido. Use JPG, PNG o WebP.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            subida = cloudinary_service.subir_foto(
+                archivo,
+                public_id=f'{tipo}_{asistencia.id}',
+                folder=f'sdies/asistencias/{asistencia.congregacion_id}',
+                transformar=False,
+            )
+        except ServiceNotConfigured as e:
+            return Response({'detail': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except Exception:
+            return Response({'detail': 'No se pudo subir la imagen.'},
+                            status=status.HTTP_502_BAD_GATEWAY)
+
+        # Si la congregación cambió, la foto anterior quedó en otra carpeta.
+        anterior = getattr(asistencia, campo_public_id)
+        if anterior and anterior != subida['public_id']:
+            self._borrar_en_cloudinary(anterior)
+
+        setattr(asistencia, campo_url, subida['secure_url'])
+        setattr(asistencia, campo_public_id, subida['public_id'])
+        asistencia.save(update_fields=[campo_url, campo_public_id, 'updated_at'])
+        return Response(self.get_serializer(asistencia).data)
+
+    def perform_destroy(self, instance):
+        for campo_url, campo_public_id in FOTOS_ASISTENCIA.values():
+            self._borrar_en_cloudinary(getattr(instance, campo_public_id))
+        instance.delete()
 
 
 class VisitacionViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
@@ -207,23 +311,12 @@ class VisitacionViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='responsables')
     def responsables(self, request):
         """Búsqueda de responsables sin alcance de congregación."""
-        qs = Membresia.objects.select_related('tercero').order_by(
-            'tercero__apellido1', 'tercero__nombre1')
-        term = (request.query_params.get('search') or '').strip()
-        if term:
-            qs = qs.filter(
-                Q(tercero__cedula__icontains=term)
-                | Q(tercero__nombre1__icontains=term)
-                | Q(tercero__nombre2__icontains=term)
-                | Q(tercero__apellido1__icontains=term)
-                | Q(tercero__apellido2__icontains=term)
-                | Q(tercero__razon_social__icontains=term)
-            )
+        qs = _membresias_para_selector(request)
         page = self.paginate_queryset(qs)
         if page is not None:
-            serializer = ResponsableVisitacionSerializer(page, many=True)
+            serializer = MembresiaSelectorSerializer(page, many=True)
             return self.get_paginated_response(serializer.data)
-        serializer = ResponsableVisitacionSerializer(qs, many=True)
+        serializer = MembresiaSelectorSerializer(qs, many=True)
         return Response(serializer.data)
 
     def perform_create(self, serializer):

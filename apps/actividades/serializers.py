@@ -46,6 +46,8 @@ class AcontecimientoSerializer(serializers.ModelSerializer):
 
 class AsistenciaSerializer(serializers.ModelSerializer):
     congregacion_nombre = serializers.SerializerMethodField()
+    predicador_cedula   = serializers.SerializerMethodField()
+    predicador_nombre   = serializers.SerializerMethodField()
     subtotal = serializers.SerializerMethodField()
     total = serializers.SerializerMethodField()
 
@@ -54,12 +56,19 @@ class AsistenciaSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'fecha', 'congregacion', 'congregacion_nombre',
             'creyentes', 'simpatizantes', 'visitas', 'subtotal', 'ninos', 'online',
-            'tema_predicacion', 'comentarios', 'total',
+            'tema_predicacion', 'predicador', 'predicador_cedula', 'predicador_nombre',
+            'comentarios', 'total', 'foto_grupo', 'foto_predicador',
         ]
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'foto_grupo', 'foto_predicador']
 
     def get_congregacion_nombre(self, obj):
         return obj.congregacion.nombre if obj.congregacion_id else ''
+
+    def get_predicador_cedula(self, obj):
+        return obj.predicador.tercero_id if obj.predicador_id else ''
+
+    def get_predicador_nombre(self, obj):
+        return obj.predicador.nombre_completo if obj.predicador_id else ''
 
     def get_subtotal(self, obj):
         return (obj.creyentes or 0) + (obj.simpatizantes or 0) + (obj.visitas or 0)
@@ -158,11 +167,11 @@ class VisitacionSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
-class ResponsableVisitacionSerializer(serializers.ModelSerializer):
-    """Membresía para la lupa de responsables de visitación.
+class MembresiaSelectorSerializer(serializers.ModelSerializer):
+    """Membresía para las lupas de selección de personas.
 
-    No aplica alcance de congregación: el responsable puede ser de cualquier
-    congregación. Devuelve solo lo que necesita el selector.
+    No aplica alcance de congregación: el responsable o predicador puede ser de
+    cualquier congregación. Devuelve solo lo que necesita el selector.
     """
 
     nombre_completo = serializers.CharField(read_only=True)

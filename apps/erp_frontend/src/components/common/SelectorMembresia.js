@@ -15,9 +15,11 @@ const PAGE = 20;
  *   congregacion   string — opcional. Filtra por congregación.
  *   buscador       fn(params) — opcional. Reemplaza getMembresias() por una
  *                  búsqueda propia (ej. sin alcance de congregación).
+ *   titulo         string — opcional. Título del modal.
  */
 export default function SelectorMembresia({
   abierto, onCerrar, onElegir, cedulaInicial, congregacion, buscador,
+  titulo = 'Buscar responsable',
 }) {
   const [q, setQ]           = useState('');
   const [lista, setLista]   = useState([]);
@@ -70,7 +72,7 @@ export default function SelectorMembresia({
         <div className="modal-content">
           <div className="modal-header bg-success text-white py-2">
             <h6 className="modal-title">
-              <i className="bi bi-search me-2"></i>Buscar responsable
+              <i className="bi bi-search me-2"></i>{titulo}
             </h6>
             <button type="button" className="btn-close btn-close-white" onClick={onCerrar}></button>
           </div>

@@ -1,7 +1,12 @@
-export default function TopBar({ title, children, LabelVersion }) {
+/**
+ * Barra superior de página.
+ * sticky=true la fija al borde superior mientras el contenido hace scroll.
+ */
+export default function TopBar({ title, children, LabelVersion, sticky = false }) {
   return (
     <div className="d-flex align-items-center justify-content-between px-4 py-3
-                    bg-white border-bottom shadow-sm">
+                    bg-white border-bottom shadow-sm"
+      style={sticky ? { position: 'sticky', top: 0, zIndex: 1020 } : undefined}>
       <div className="d-flex align-items-center gap-3">
         <h5 className="mb-0 fw-semibold text-dark">{title}</h5>
         {children}

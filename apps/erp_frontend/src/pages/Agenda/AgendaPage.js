@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
-import PageHeader from '../../components/common/PageHeader';
 import Spinner from '../../components/common/Spinner';
 import EmptyState from '../../components/common/EmptyState';
 import SelectorAreaTrabajo from '../../components/common/SelectorAreaTrabajo';
@@ -111,6 +110,13 @@ export default function AgendaPage() {
     (['tipo', 'congregacion', 'descripcion'].includes(localStorage.getItem('agenda_pintar_por'))
       ? localStorage.getItem('agenda_pintar_por') : 'tipo'));
   const [loading, setLoading] = useState(true);
+  // Viñetas de tipos: ocultas por defecto; recuerda la última elección.
+  const [verVinietas, setVerVinietas] = useState(
+    () => localStorage.getItem('agenda_ver_vinietas') === '1');
+  const cambiarVerVinietas = (valor) => {
+    setVerVinietas(valor);
+    localStorage.setItem('agenda_ver_vinietas', valor ? '1' : '0');
+  };
 
   const [modal, setModal] = useState(false);
   const [form, setForm] = useState(FORM_VACIO);
@@ -468,15 +474,12 @@ export default function AgendaPage() {
 
   return (
     <MainLayout>
-      <TopBar title="Agenda" />
+      {/* Barra superior fija: no se mueve con el scroll */}
+      <TopBar title="Agenda" sticky>
+        <span className="text-muted">· {titulo()}</span>
+        <span className="badge text-bg-light">{eventos.length} evento(s)</span>
+      </TopBar>
       <div className="p-4">
-        <PageHeader title={<span>Agenda <span className="text-muted fs-6 fw-normal">· {titulo()}</span></span>}
-          subtitle={`${eventos.length} evento(s)`}>
-          <button className="btn btn-success" onClick={() => abrirNuevo()} disabled={!canAdd}>
-            <i className="bi bi-plus-lg me-1"></i>Nuevo evento
-          </button>
-        </PageHeader>
-
         {/* Barra de controles */}
         <div className="card border-0 shadow-sm mb-3">
           <div className="card-body py-2">
@@ -540,16 +543,26 @@ export default function AgendaPage() {
                     getKey={c => c.codigo} getLabel={c => c.nombre} getChipLabel={c => c.nombre}
                     getColor={c => c.color} placeholder="Congregación: todas" />
                 </div>
+                <div className="form-check mb-0 ms-1">
+                  <input className="form-check-input" type="checkbox" id="verVinietas"
+                    checked={verVinietas} onChange={e => cambiarVerVinietas(e.target.checked)} />
+                  <label className="form-check-label small" htmlFor="verVinietas">Ver viñetas</label>
+                </div>
                 {(filtroTipo.length || filtroArea.length || filtroCong.length || filtroDescripcion) && (
                   <button className="btn btn-sm btn-outline-danger" onClick={limpiarFiltros}>
                     <i className="bi bi-x-lg me-1"></i>Todos
                   </button>
                 )}
               </div>
+              <div className="col-auto">
+                <button className="btn btn-sm btn-success" onClick={() => abrirNuevo()} disabled={!canAdd}>
+                  <i className="bi bi-plus-lg me-1"></i>Nuevo evento
+                </button>
+              </div>
             </div>
 
-            {/* Leyenda de tipos */}
-            {tipos.length > 0 && (
+            {/* Leyenda de tipos: solo si se marca "Ver viñetas" */}
+            {verVinietas && tipos.length > 0 && (
               <div className="d-flex flex-wrap gap-2 mt-2 pt-2 border-top">
                 {tipos.map(t => (
                   <span key={t.id} className="badge" style={{ background: t.color, color: '#fff' }}>

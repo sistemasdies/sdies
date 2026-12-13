@@ -63,7 +63,19 @@ class Asistencia(BaseModel):
     ninos = models.IntegerField(default=0)
     online = models.IntegerField(default=0, verbose_name='OnLine')
     tema_predicacion = models.CharField(max_length=50, blank=True, verbose_name='Tema de predicación')
+    predicador = models.ForeignKey(
+        'membresia.Membresia', null=True, blank=True,
+        on_delete=models.PROTECT,
+        related_name='asistencias_predicadas',
+        verbose_name='Predicador',
+    )
     comentarios = models.CharField(max_length=200, blank=True)
+    # Fotos opcionales: grupo en el culto y área del predicador.
+    # Se guardan en Cloudinary: sdies/asistencias/<CodCongregacion>/
+    foto_grupo = models.URLField(max_length=500, blank=True, verbose_name='Foto del grupo')
+    foto_grupo_public_id = models.CharField(max_length=200, blank=True)
+    foto_predicador = models.URLField(max_length=500, blank=True, verbose_name='Foto del área del predicador')
+    foto_predicador_public_id = models.CharField(max_length=200, blank=True)
 
     class Meta:
         db_table = 'actividades_asistencia'
