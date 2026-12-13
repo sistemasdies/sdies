@@ -4,7 +4,10 @@ from django.db.models import Sum
 
 from apps.accounting.models import MoviCont
 
-CAMPOS_ORDEN = {'cuenta', 'fecha', 'cedula', 'centro_costo', 'num_comprob'}
+CAMPOS_ORDEN = {
+    'cuenta', 'fecha', 'cedula', 'centro_costo', 'num_comprob',
+    'cod_comprob', 'doc_ref', 'debito', 'credito',
+}
 CERO = Decimal('0')
 
 
@@ -28,6 +31,7 @@ def _neto(codigo, deb, cre):
 
 def auxiliares(fecha_desde, fecha_hasta, cuentas=(), centros=(), comprobantes=(),
                cedulas=(), orden1='fecha', orden2='cuenta', orden3='cedula',
+               dir1='asc', dir2='asc', dir3='asc',
                saldos_iniciales=False, subtotales_cedula=False,
                solo_cuentas=None, solo_centros=None, solo_comprobantes=None) -> dict:
     """Reporte de auxiliares (MoviCont) agrupado por cuenta.
@@ -81,15 +85,29 @@ def auxiliares(fecha_desde, fecha_hasta, cuentas=(), centros=(), comprobantes=()
         'cedula':       lambda f: f.cedula_id or '',
         'centro_costo': lambda f: f.centro_costo_id or '',
         'num_comprob':  lambda f: f.num_comprob or 0,
+        'cod_comprob':  lambda f: f.cod_comprob_id or '',
+        'doc_ref':      lambda f: (f.doc_ref or '').casefold(),
+        'debito':       lambda f: f.vr_debitos,
+        'credito':      lambda f: f.vr_creditos,
     }
-    elegidos = [o for o in (orden1, orden2, orden3) if o in CAMPOS_ORDEN]
+    niveles = [
+        (campo, direccion)
+        for campo, direccion in zip((orden1, orden2, orden3), (dir1, dir2, dir3))
+        if campo in CAMPOS_ORDEN
+    ]
 
     if subtotales_cedula:
-        orden_ef = ['cedula'] + [o for o in elegidos if o != 'cedula']
+        # Los bloques de cédula se mantienen juntos; su dirección también es ordenable.
+        nivel_cedula = next(
+            (nivel for nivel in niveles if nivel[0] == 'cedula'), ('cedula', 'asc'))
+        orden_ef = [nivel_cedula] + [n for n in niveles if n[0] != 'cedula']
     else:
-        orden_ef = elegidos
+        orden_ef = niveles
 
-    filas.sort(key=lambda f: tuple(notas[c](f) for c in orden_ef))
+    # Pasadas estables del nivel menos al más importante: cada columna puede
+    # tener su propia dirección y los empates conservan el orden anterior.
+    for campo, direccion in reversed(orden_ef):
+        filas.sort(key=notas[campo], reverse=(direccion == 'desc'))
 
     # Agrupar por cuenta (sin perder el objeto Cuenta)
     grupos = {}

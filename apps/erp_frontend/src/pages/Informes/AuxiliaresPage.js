@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
-import PageHeader from '../../components/common/PageHeader';
 import Spinner from '../../components/common/Spinner';
 import MultiSelect from '../../components/common/MultiSelect';
 import { getAuxiliares } from '../../api/auxiliares';
@@ -15,10 +14,20 @@ import { usePreferencias } from '../../hooks/usePreferencias';
 
 const ORDEN_CAMPOS = [
   { valor:'cuenta',       label:'Cuenta' },
+  { valor:'cod_comprob',  label:'Comp' },
+  { valor:'num_comprob',  label:'Nº' },
   { valor:'fecha',        label:'Fecha' },
-  { valor:'cedula',       label:'Codigo Tercero' },
-  { valor:'centro_costo', label:'Centro de costo' },
-  { valor:'num_comprob', label:'Numero' },
+  { valor:'cedula',       label:'Cedula' },
+  { valor:'centro_costo', label:'Centro' },
+  { valor:'doc_ref',      label:'DocRef' },
+  { valor:'debito',       label:'Débito' },
+  { valor:'credito',      label:'Crédito' },
+];
+const ORDEN_VALORES = new Set(ORDEN_CAMPOS.map(o => o.valor));
+const ORDEN_DEFECTO = [
+  { campo:'fecha',  dir:'asc' },
+  { campo:'cuenta', dir:'asc' },
+  { campo:'cedula', dir:'asc' },
 ];
 
 const money = (v) => {
@@ -33,17 +42,29 @@ const truncar = (s, n) => {
 
 const FLT = {
   fecha_desde:'', fecha_hasta:'', cuenta:[], centro_costo:[], comprobante:[], tercero:[],
-  saldos_iniciales:'no', subtotales_cedula:'no', orden1:'fecha', orden2:'cuenta', orden3:'cedula',
+  saldos_iniciales:'no', subtotales_cedula:'no', orden:ORDEN_DEFECTO,
+};
+
+// Acepta también las preferencias antiguas (orden1..3 sin direcciones).
+const normalizarOrden = (guardados) => {
+  const crudo = Array.isArray(guardados.orden)
+    ? guardados.orden
+    : [1, 2, 3].map(n => ({ campo:guardados[`orden${n}`], dir:guardados[`dir${n}`] }));
+  const valido = crudo
+    .filter(o => o && ORDEN_VALORES.has(o.campo))
+    .map(o => ({ campo:o.campo, dir:o.dir === 'desc' ? 'desc' : 'asc' }))
+    .slice(0, 3);
+  return valido.length ? valido : ORDEN_DEFECTO.map(o => ({ ...o }));
 };
 
 // Selector No/Sí compacto
 const SiNo = ({ value, onChange, offLabel = 'No', onLabel = 'Sí' }) => (
   <div className="btn-group btn-group-sm w-100">
     <button type="button"
-      className={`btn btn-sm ${value==='si' ? 'btn-outline-secondary' : 'btn-success'}`}
+      className={`btn btn-sm px-1 ${value==='si' ? 'btn-outline-secondary' : 'btn-success'}`}
       onClick={() => onChange('no')}>{offLabel}</button>
     <button type="button"
-      className={`btn btn-sm ${value==='si' ? 'btn-success' : 'btn-outline-secondary'}`}
+      className={`btn btn-sm px-1 ${value==='si' ? 'btn-success' : 'btn-outline-secondary'}`}
       onClick={() => onChange('si')}>{onLabel}</button>
   </div>
 );
@@ -84,9 +105,7 @@ export default function AuxiliaresPage() {
         tercero:        guardados.tercero        ?? f.tercero,
         saldos_iniciales:  guardados.saldos_iniciales  ?? f.saldos_iniciales,
         subtotales_cedula: guardados.subtotales_cedula ?? f.subtotales_cedula,
-        orden1: guardados.orden1 ?? f.orden1,
-        orden2: guardados.orden2 ?? f.orden2,
-        orden3: guardados.orden3 ?? f.orden3,
+        orden: normalizarOrden(guardados),
       }));
     }
   }, [prefsListo]);
@@ -100,7 +119,7 @@ export default function AuxiliaresPage() {
     return () => clearTimeout(prefsAtrasadas);
   }, [filtros]);
 
-  const buscar = () => {
+  const buscar = (orden = filtros.orden) => {
     setLoading(true);
     const params = {
       fecha_desde: filtros.fecha_desde || undefined,
@@ -111,8 +130,11 @@ export default function AuxiliaresPage() {
       cedula:      filtros.tercero.length     ? filtros.tercero.join(',')     : undefined,
       saldos_iniciales: filtros.saldos_iniciales,
       subtotales_cedula: filtros.subtotales_cedula,
-      orden1: filtros.orden1, orden2: filtros.orden2, orden3: filtros.orden3,
     };
+    orden.slice(0, 3).forEach((nivel, i) => {
+      params[`orden${i + 1}`] = nivel.campo;
+      params[`dir${i + 1}`] = nivel.dir;
+    });
     Object.keys(params).forEach(k => params[k] === undefined && delete params[k]);
     getAuxiliares(params)
       .then(r => setData(r.data))
@@ -120,8 +142,34 @@ export default function AuxiliaresPage() {
       .finally(() => setLoading(false));
   };
 
+  // El clic más reciente queda primero; los anteriores bajan de nivel.
+  // Si la columna ya es la principal, el clic solo invierte su dirección.
+  const ordenarPor = (campo) => {
+    const actual = filtros.orden;
+    let nuevo;
+    if (actual[0]?.campo === campo) {
+      nuevo = [
+        { campo, dir:actual[0].dir === 'asc' ? 'desc' : 'asc' },
+        ...actual.slice(1),
+      ];
+    } else {
+      const existente = actual.find(o => o.campo === campo);
+      nuevo = [
+        { campo, dir:existente?.dir || 'asc' },
+        ...actual.filter(o => o.campo !== campo),
+      ].slice(0, 3);
+    }
+    setFiltros(f => ({ ...f, orden:nuevo }));
+    buscar(nuevo);
+  };
+
   const limpiar = () => {
-    setFiltros({ ...FLT, fecha_desde: `${hoy.getFullYear()}-01-01`, fecha_hasta: hoy.toISOString().slice(0, 10) });
+    setFiltros({
+      ...FLT,
+      fecha_desde: `${hoy.getFullYear()}-01-01`,
+      fecha_hasta: hoy.toISOString().slice(0, 10),
+      orden: ORDEN_DEFECTO.map(o => ({ ...o })),
+    });
     setData(null);
   };
 
@@ -215,6 +263,21 @@ export default function AuxiliaresPage() {
     setResaltado(item.i);
     if (flashRef.current) clearTimeout(flashRef.current);
     flashRef.current = setTimeout(() => setResaltado(null), 1800);
+  };
+
+  const ThOrden = ({ campo, className = '', children }) => {
+    const nivel = filtros.orden.findIndex(o => o.campo === campo);
+    const activo = nivel >= 0;
+    const descendente = activo && filtros.orden[nivel].dir === 'desc';
+    return (
+      <th className={className} onClick={() => ordenarPor(campo)}
+        style={{ cursor:'pointer', userSelect:'none', whiteSpace:'nowrap' }}
+        title={`Ordenar por ${children}${activo ? ` · nivel ${nivel + 1}` : ''}`}>
+        {children}
+        <i className={`bi ${descendente ? 'bi-caret-down-fill' : 'bi-caret-up-fill'} ms-1 ${activo ? '' : 'opacity-25'}`}></i>
+        {activo && <sup className="ms-1">{nivel + 1}</sup>}
+      </th>
+    );
   };
 
   const FilaLinea = ({ r }) => (
@@ -374,7 +437,9 @@ export default function AuxiliaresPage() {
     if (filtros.centro_costo.length) filtrosTxt.push(`Centros: ${filtros.centro_costo.join(', ')}`);
     if (filtros.comprobante.length)  filtrosTxt.push(`Comprobantes: ${filtros.comprobante.join(', ')}`);
     if (filtros.tercero.length)      filtrosTxt.push(`Códigos: ${filtros.tercero.join(', ')}`);
-    filtrosTxt.push(`Orden: ${[filtros.orden1, filtros.orden2, filtros.orden3].map(o => ORDEN_CAMPOS.find(x => x.valor === o)?.label || o).join(', ')}`);
+    filtrosTxt.push(`Orden: ${filtros.orden.map(o =>
+      `${ORDEN_CAMPOS.find(x => x.valor === o.campo)?.label || o.campo} ${o.dir === 'desc' ? '↓' : '↑'}`
+    ).join(', ')}`);
     if (iniOn) filtrosTxt.push('Con saldos iniciales');
     if (ccOn)  filtrosTxt.push('Subtotales por cédula');
 
@@ -458,88 +523,75 @@ export default function AuxiliaresPage() {
 
   return (
     <MainLayout>
-      <TopBar title="Auxiliares" />
+      <TopBar title="Auxiliares" sticky actions={(
+        <button className="btn btn-sm btn-outline-secondary text-nowrap"
+          onClick={imprimirPDF} disabled={!data || numLineas === 0}>
+          <i className="bi bi-printer me-1"></i>Exportar PDF
+        </button>
+      )}>
+        <span className="text-muted small">
+          · {data ? `${data.cuentas.length} cuenta(s) · ${numLineas} movimiento(s)` : 'Detalle de movimientos contables por cuenta'}
+        </span>
+      </TopBar>
       <div className="p-4">
-        <PageHeader title="Informe de Auxiliares"
-          subtitle={data ? `${data.cuentas.length} cuenta(s) · ${numLineas} movimiento(s)` : 'Detalle de movimientos contables por cuenta'}>
-          <button className="btn btn-outline-secondary" onClick={imprimirPDF} disabled={!data || numLineas === 0}>
-            <i className="bi bi-printer me-1"></i>Exportar PDF
-          </button>
-        </PageHeader>
-
         {/* Filtros */}
         <div className="card border-0 shadow-sm mb-3">
           <div className="card-body py-2">
-            <div className="row g-2 align-items-end mb-2">
-              <div className="col-md-2">
-                <label className="form-label small mb-1">Fecha desde</label>
-                <input type="date" className="form-control form-control-sm"
+            <div className="d-flex align-items-end gap-1 flex-wrap flex-xl-nowrap">
+              <div style={{ width:120, flex:'0 0 120px' }}>
+                <label className="form-label small mb-1 text-nowrap">Fecha desde</label>
+                <input type="date" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
                   value={filtros.fecha_desde}
                   onChange={e => setFiltros(f => ({ ...f, fecha_desde: e.target.value }))} />
               </div>
-              <div className="col-md-2">
-                <label className="form-label small mb-1">Fecha hasta</label>
-                <input type="date" className="form-control form-control-sm"
+              <div style={{ width:120, flex:'0 0 120px' }}>
+                <label className="form-label small mb-1 text-nowrap">Fecha hasta</label>
+                <input type="date" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
                   value={filtros.fecha_hasta}
                   onChange={e => setFiltros(f => ({ ...f, fecha_hasta: e.target.value }))} />
               </div>
-              <div className="col-md-2">
-                <label className="form-label small mb-1">Comprobante</label>
+              <div style={{ flex:'1 1 90px', minWidth:65, maxWidth:130 }}>
+                <label className="form-label small mb-1 text-nowrap" title="Comprobante">Comp.</label>
                 <MultiSelect options={opciones.comprobantes} value={filtros.comprobante}
-                  getKey={c => c.codigo} getLabel={c => c.codigo}
+                  menuMinWidth={140} getKey={c => c.codigo} getLabel={c => c.codigo}
                   onChange={v => setFiltros(f => ({ ...f, comprobante: v }))} />
               </div>
-              <div className="col-md-3">
-                <label className="form-label small mb-1">Cuenta</label>
+              <div style={{ flex:'1 1 130px', minWidth:80, maxWidth:210 }}>
+                <label className="form-label small mb-1 text-nowrap">Cuenta</label>
                 <MultiSelect options={opciones.cuentas} value={filtros.cuenta}
-                  getKey={c => c.codigo} getLabel={c => `${c.codigo} — ${c.descripcion}`}
+                  menuMinWidth={280} getKey={c => c.codigo} getLabel={c => `${c.codigo} — ${c.descripcion}`}
                   onChange={v => setFiltros(f => ({ ...f, cuenta: v }))} />
               </div>
-              <div className="col-md-3">
-                <label className="form-label small mb-1">Centro de costo</label>
+              <div style={{ flex:'1 1 130px', minWidth:80, maxWidth:210 }}>
+                <label className="form-label small mb-1 text-nowrap" title="Centro de costo">Centro</label>
                 <MultiSelect options={opciones.centros} value={filtros.centro_costo}
-                  getKey={cc => cc.codigo} getLabel={cc => `${cc.codigo} — ${cc.descripcion}`}
+                  menuMinWidth={260} getKey={cc => cc.codigo} getLabel={cc => `${cc.codigo} — ${cc.descripcion}`}
                   onChange={v => setFiltros(f => ({ ...f, centro_costo: v }))} />
               </div>
-            </div>
-
-            <div className="row g-2 align-items-end mb-2">
-              <div className="col-md-4">
-                <label className="form-label small mb-1">Terceros</label>
+              <div style={{ flex:'1 1 150px', minWidth:90, maxWidth:230 }}>
+                <label className="form-label small mb-1 text-nowrap">Terceros</label>
                 <MultiSelect options={opciones.terceros} value={filtros.tercero}
-                  getKey={t => t.cedula} getLabel={t => `${t.cedula} — ${t.nombre_completo}`}
+                  menuMinWidth={300} getKey={t => t.cedula} getLabel={t => `${t.cedula} — ${t.nombre_completo}`}
                   onChange={v => setFiltros(f => ({ ...f, tercero: v }))} />
               </div>
-              <div className="col-md-2">
-                <label className="form-label small mb-1">Saldos iniciales</label>
+              <div style={{ width:56, flex:'0 0 56px' }}>
+                <label className="form-label small mb-1 text-nowrap" title="Saldos iniciales">Saldos</label>
                 <SiNo value={filtros.saldos_iniciales}
                   onChange={v => setFiltros(f => ({ ...f, saldos_iniciales: v }))} />
               </div>
-              <div className="col-md-2">
-                <label className="form-label small mb-1">Subtotal cédula</label>
+              <div style={{ width:56, flex:'0 0 56px' }}>
+                <label className="form-label small mb-1 text-nowrap" title="Subtotal por tercero">Subt.Terc</label>
                 <SiNo value={filtros.subtotales_cedula}
                   onChange={v => setFiltros(f => ({ ...f, subtotales_cedula: v }))} />
               </div>
-              <div className="col-md-4 d-flex gap-2 align-items-end">
-                <button className="btn btn-primary btn-sm px-3" onClick={buscar}>
+              <div className="d-flex gap-1 flex-nowrap" style={{ flex:'0 0 auto' }}>
+                <button className="btn btn-primary btn-sm px-2 text-nowrap" onClick={() => buscar()}>
                   <i className="bi bi-search me-1"></i>Buscar
                 </button>
-                <button className="btn btn-outline-danger btn-sm" onClick={limpiar}>
+                <button className="btn btn-outline-danger btn-sm px-2 text-nowrap" onClick={limpiar}>
                   <i className="bi bi-x-circle me-1"></i>Limpiar
                 </button>
               </div>
-            </div>
-
-            <div className="row g-2 align-items-end">
-              {[['orden1','Orden 1º'],['orden2','Orden 2º'],['orden3','Orden 3º']].map(([campo, label]) => (
-                <div className="col-md-2" key={campo}>
-                  <label className="form-label small mb-1">{label}</label>
-                  <select className="form-select form-select-sm" value={filtros[campo]}
-                    onChange={e => setFiltros(f => ({ ...f, [campo]: e.target.value }))}>
-                    {ORDEN_CAMPOS.map(o => <option key={o.valor} value={o.valor}>{o.label}</option>)}
-                  </select>
-                </div>
-              ))}
             </div>
           </div>
         </div>
@@ -582,9 +634,18 @@ export default function AuxiliaresPage() {
               <table className="table table-sm table-bordered align-middle mb-0">
                 <thead className="table-dark" style={{ position:'sticky', top:0, zIndex:1 }}>
                   <tr>
-                    <th>Comp</th><th className="text-center">Nº</th><th className="text-center">Item</th>
-                    <th>Fecha</th><th>Cedula</th><th>Apellido Nombre</th><th>Centro</th><th>Observación</th><th>DocRef</th>
-                    <th className="text-end">Débito</th><th className="text-end">Crédito</th><th className="text-end">Saldo</th>
+                    <ThOrden campo="cod_comprob">Comp</ThOrden>
+                    <ThOrden campo="num_comprob" className="text-center">Nº</ThOrden>
+                    <th className="text-center">Item</th>
+                    <ThOrden campo="fecha">Fecha</ThOrden>
+                    <ThOrden campo="cedula">Tercero</ThOrden>
+                    <th>Apellido Nombre</th>
+                    <ThOrden campo="centro_costo">Centro</ThOrden>
+                    <th>Observación</th>
+                    <ThOrden campo="doc_ref">DocRef</ThOrden>
+                    <ThOrden campo="debito" className="text-end">Débito</ThOrden>
+                    <ThOrden campo="credito" className="text-end">Crédito</ThOrden>
+                    <th className="text-end">Saldo</th>
                   </tr>
                 </thead>
                 <CuerpoTabla />

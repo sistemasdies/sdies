@@ -99,7 +99,7 @@ export default function DashboardPage() {
 
   return (
     <MainLayout>
-      <TopBar title="Dashboard" LabelVersion="1.28.5">
+      <TopBar title="Dashboard" LabelVersion="v 1.28.6">
         <div className="d-flex align-items-center gap-2">
           <button type="button" className="btn btn-sm btn-outline-success"
             onClick={abrirPerfil} title="Mis datos">

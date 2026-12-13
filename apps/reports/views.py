@@ -106,6 +106,9 @@ class AuxiliaresView(APIView):
         orden1 = (p.get('orden1') or 'fecha').lower()
         orden2 = (p.get('orden2') or 'cuenta').lower()
         orden3 = (p.get('orden3') or 'cedula').lower()
+        dir1 = (p.get('dir1') or 'asc').lower()
+        dir2 = (p.get('dir2') or 'asc').lower()
+        dir3 = (p.get('dir3') or 'asc').lower()
 
         scope = scope_para_informes(request.user)
 
@@ -119,6 +122,9 @@ class AuxiliaresView(APIView):
             orden1=orden1 if orden1 in CAMPOS_ORDEN else 'fecha',
             orden2=orden2 if orden2 in CAMPOS_ORDEN else 'cuenta',
             orden3=orden3 if orden3 in CAMPOS_ORDEN else 'cedula',
+            dir1=dir1 if dir1 in {'asc', 'desc'} else 'asc',
+            dir2=dir2 if dir2 in {'asc', 'desc'} else 'asc',
+            dir3=dir3 if dir3 in {'asc', 'desc'} else 'asc',
             saldos_iniciales=(p.get('saldos_iniciales', 'no') == 'si'),
             subtotales_cedula=(p.get('subtotales_cedula', 'no') == 'si'),
             solo_centros=scope['centros_costo'],

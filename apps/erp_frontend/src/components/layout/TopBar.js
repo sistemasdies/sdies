@@ -2,7 +2,7 @@
  * Barra superior de página.
  * sticky=true la fija al borde superior mientras el contenido hace scroll.
  */
-export default function TopBar({ title, children, LabelVersion, sticky = false }) {
+export default function TopBar({ title, children, LabelVersion, sticky = false, actions }) {
   return (
     <div className="d-flex align-items-center justify-content-between px-4 py-3
                     bg-white border-bottom shadow-sm"
@@ -12,6 +12,7 @@ export default function TopBar({ title, children, LabelVersion, sticky = false }
         {children}
       </div>
       <div className="d-flex align-items-center gap-2">
+        {actions}
         {LabelVersion && <span className="text-muted small">{LabelVersion}</span>}
         <span className="text-muted small">
           {new Date().toLocaleDateString('es-CO', {

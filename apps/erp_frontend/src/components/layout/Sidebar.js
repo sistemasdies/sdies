@@ -155,8 +155,8 @@ export default function Sidebar({ onToggle }) {
   };
 
   return (
-    <div className="d-flex flex-column bg-dark text-white vh-100 position-fixed"
-         style={{ width: 240, zIndex: 100 }}>
+    <div className="d-flex flex-column bg-dark text-white position-fixed top-0 start-0 bottom-0"
+         style={{ width: 240, zIndex: 100, height: '100dvh' }}>
       <button type="button"
         className="btn btn-sm btn-outline-light position-absolute"
         style={{ top: 8, right: 8, zIndex: 101 }}
@@ -164,7 +164,7 @@ export default function Sidebar({ onToggle }) {
         <i className="bi bi-chevron-left"></i>
       </button>
       {/* Logo */}
-      <div className="px-3 py-3 border-bottom border-secondary">
+      <div className="px-3 py-3 border-bottom border-secondary flex-shrink-0">
         <div className="d-flex align-items-center gap-2">
           {marca?.logoDeLaApp
             ? <img src={marca.logoDeLaApp} alt="Logo" style={{ height: 36, maxWidth: 40, objectFit: 'contain' }} />
@@ -182,7 +182,7 @@ export default function Sidebar({ onToggle }) {
       </div>
 
       {/* Menú */}
-      <nav className="flex-grow-1 overflow-auto py-2">
+      <nav className="flex-grow-1 overflow-auto py-2" style={{ minHeight: 0 }}>
         {MENU.map(({ to, icon, label, mod }) => {
           const visible = puedeVer({ mod });
           if (!visible) return null;
@@ -235,12 +235,9 @@ export default function Sidebar({ onToggle }) {
         })}
       </nav>
 
-      {/* Usuario */}
-      <div className="px-3 py-3 border-top border-secondary">
-        <div className="small text-white-50 mb-1 text-truncate">
-          <i className="bi bi-person-circle me-1"></i>
-          {user?.NameUser || user?.login}
-        </div>
+      {/* Cerrar sesión: fuera del scroll del menú y siempre dentro del viewport. */}
+      <div className="px-3 py-3 border-top border-secondary flex-shrink-0"
+        style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}>
         <button className="btn btn-outline-danger btn-sm w-100" onClick={logout}>
           <i className="bi bi-box-arrow-right me-1"></i>Cerrar sesión
         </button>

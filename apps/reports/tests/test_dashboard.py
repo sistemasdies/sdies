@@ -191,3 +191,86 @@ class EstadoResultadosScopeTest(TestCase):
                         for c in r.data['cuentas'] for f in c['filas']]
         self.assertEqual(comprobantes, ['CC', 'CC'])
         self.assertEqual(r.data['total_creditos'], '3000.00')
+
+
+class AuxiliaresOrdenTest(TestCase):
+    """Orden por encabezados, con dirección independiente en tres niveles."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_superuser(
+            login='ordenador', email='orden@erp.local', password='Test2025*')
+        self.client.force_authenticate(self.admin)
+
+        self.cc = Comprobante.objects.create(codigo='CC', descripcion='Contabilidad')
+        self.ce = Comprobante.objects.create(codigo='CE', descripcion='Egreso')
+        self.cuenta = Cuenta.objects.create(
+            codigo='1105', descripcion='Caja', naturaleza='D', es_detalle=True)
+        self.centro1 = CentroCosto.objects.create(codigo='01', descripcion='Uno')
+        self.centro2 = CentroCosto.objects.create(codigo='02', descripcion='Dos')
+
+        self._mov(self.cc, 2, datetime.date(2026, 1, 2),
+                  debito=300, doc_ref='b-2', centro=self.centro2)
+        self._mov(self.ce, 1, datetime.date(2026, 1, 1),
+                  credito=100, doc_ref='C-1', centro=self.centro1)
+        self._mov(self.cc, 1, datetime.date(2026, 1, 3),
+                  debito=200, doc_ref='a-3', centro=self.centro1)
+        self._mov(self.ce, 3, datetime.date(2026, 1, 4),
+                  credito=50, doc_ref='d-4', centro=self.centro2)
+        self.rango = {'fecha_desde': '2026-01-01', 'fecha_hasta': '2026-12-31'}
+
+    def _mov(self, comprobante, numero, fecha, debito=0, credito=0,
+             doc_ref='', centro=None):
+        MoviCont.objects.create(
+            cod_comprob=comprobante, num_comprob=numero, item_comprob=1,
+            fecha=fecha, cuenta=self.cuenta, centro_costo=centro,
+            vr_debitos=debito, vr_creditos=credito, doc_ref=doc_ref)
+
+    def _consultar(self, **params):
+        r = self.client.get(AUXILIARES, {**self.rango, **params})
+        self.assertEqual(r.status_code, 200, r.data)
+        return r.data
+
+    @staticmethod
+    def _docs(data):
+        return [f['doc_ref'] for c in data['cuentas'] for f in c['filas']]
+
+    def test_comprobante_ascendente_y_descendente(self):
+        ascendente = self._consultar(orden1='cod_comprob', dir1='asc')
+        self.assertEqual(self._docs(ascendente), ['b-2', 'a-3', 'C-1', 'd-4'])
+        descendente = self._consultar(orden1='cod_comprob', dir1='desc')
+        self.assertEqual(self._docs(descendente), ['C-1', 'd-4', 'b-2', 'a-3'])
+
+    def test_numero_descendente(self):
+        data = self._consultar(orden1='num_comprob', dir1='desc')
+        self.assertEqual(self._docs(data), ['d-4', 'b-2', 'C-1', 'a-3'])
+
+    def test_doc_ref_no_distingue_mayusculas_y_permite_descendente(self):
+        ascendente = self._consultar(orden1='doc_ref', dir1='asc')
+        self.assertEqual(self._docs(ascendente), ['a-3', 'b-2', 'C-1', 'd-4'])
+        descendente = self._consultar(orden1='doc_ref', dir1='desc')
+        self.assertEqual(self._docs(descendente), ['d-4', 'C-1', 'b-2', 'a-3'])
+
+    def test_debito_descendente_recalcula_el_saldo_en_ese_orden(self):
+        data = self._consultar(orden1='debito', dir1='desc')
+        filas = data['cuentas'][0]['filas']
+        self.assertEqual(self._docs(data), ['b-2', 'a-3', 'C-1', 'd-4'])
+        self.assertEqual([f['saldo'] for f in filas],
+                         ['300.00', '500.00', '400.00', '350.00'])
+
+    def test_credito_ascendente_y_descendente(self):
+        ascendente = self._consultar(orden1='credito', dir1='asc')
+        self.assertEqual(self._docs(ascendente), ['b-2', 'a-3', 'd-4', 'C-1'])
+        descendente = self._consultar(orden1='credito', dir1='desc')
+        self.assertEqual(self._docs(descendente), ['C-1', 'd-4', 'b-2', 'a-3'])
+
+    def test_tres_niveles_con_direcciones_independientes(self):
+        data = self._consultar(
+            orden1='cod_comprob', dir1='asc',
+            orden2='debito', dir2='desc',
+            orden3='doc_ref', dir3='desc')
+        self.assertEqual(self._docs(data), ['b-2', 'a-3', 'd-4', 'C-1'])
+
+    def test_direccion_invalida_usa_ascendente(self):
+        data = self._consultar(orden1='doc_ref', dir1='invalida')
+        self.assertEqual(self._docs(data), ['a-3', 'b-2', 'C-1', 'd-4'])

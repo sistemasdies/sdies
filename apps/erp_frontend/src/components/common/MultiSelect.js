@@ -12,10 +12,11 @@ import { useState, useRef, useEffect } from 'react';
  *   getChipLabel fn(item) -> texto a mostrar en los chips (por defecto usa la clave)
  *   getColor     fn(item) -> color hex (opcional); pinta un punto de color
  *   placeholder  texto cuando no hay selección
+ *   menuMinWidth ancho mínimo del desplegable en px (útil con controles compactos)
  */
 export default function MultiSelect({
   options = [], value = [], onChange,
-  getKey, getLabel, getChipLabel, getColor, placeholder = 'Todos',
+  getKey, getLabel, getChipLabel, getColor, placeholder = 'Todos', menuMinWidth = 0,
 }) {
   const [abierto, setAbierto] = useState(false);
   const [q,       setQ]       = useState('');
@@ -81,7 +82,7 @@ export default function MultiSelect({
 
       {abierto && (
         <div className="dropdown-menu show w-100 p-2"
-          style={{ maxHeight: 240, overflowY: 'auto', cursor: 'default' }}>
+          style={{ minWidth: menuMinWidth, maxHeight: 240, overflowY: 'auto', cursor: 'default' }}>
           <input className="form-control form-control-sm mb-2" placeholder="Filtrar..."
             value={q} onChange={e => setQ(e.target.value)}
             onClick={e => e.stopPropagation()} autoComplete="off" />
