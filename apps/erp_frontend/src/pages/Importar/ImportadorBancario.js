@@ -1775,35 +1775,39 @@ export default function ImportadorBancario() {
         </div>
         <div className="d-flex align-items-center gap-2">
           {(filas.length > 0 || paso > 1) && (
-            <>
-              {guardando && !errorGuardado && (
-                <span className="badge bg-secondary-subtle text-secondary border border-secondary-subtle fw-normal"
-                  title="Guardando el avance en la base de datos">
+            <button
+              className={`btn btn-sm d-inline-flex align-items-center justify-content-center text-nowrap ${
+                guardando ? 'btn-outline-secondary'
+                  : errorGuardado ? 'btn-outline-danger'
+                    : cambiosSinGuardar ? 'btn-outline-warning'
+                      : 'btn-outline-success'
+              }`}
+              style={{ minWidth: 150 }}
+              onClick={() => guardarAhora()}
+              disabled={guardando || (!errorGuardado && !cambiosSinGuardar)}
+              title={guardando
+                ? 'Guardando el avance en la base de datos'
+                : errorGuardado
+                  ? `No se pudo guardar: ${errorGuardado}. Haga clic para reintentar.`
+                  : cambiosSinGuardar
+                    ? 'Hay cambios sin guardar. Haga clic para guardarlos ahora.'
+                    : `El avance se guarda automáticamente en la base de datos${guardadoEn
+                      ? `. Último guardado: ${new Date(guardadoEn).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}`
+                      : ''}`}>
+              {guardando ? (
+                <>
                   <span className="spinner-border spinner-border-sm me-1" role="status"
                     style={{ width: '0.7rem', height: '0.7rem' }}></span>
                   Guardando…
-                </span>
+                </>
+              ) : errorGuardado ? (
+                <><i className="bi bi-cloud-slash me-1"></i>Reintentar</>
+              ) : cambiosSinGuardar ? (
+                <><i className="bi bi-cloud-arrow-up me-1"></i>Guardar</>
+              ) : (
+                <><i className="bi bi-cloud-check me-1"></i>Guardado</>
               )}
-              {!guardando && errorGuardado && (
-                <button className="btn btn-outline-danger btn-sm" onClick={() => guardarAhora()}
-                  title={`No se pudo guardar: ${errorGuardado}. Haga clic para reintentar.`}>
-                  <i className="bi bi-cloud-slash me-1"></i>Reintentar guardado
-                </button>
-              )}
-              {!guardando && !errorGuardado && cambiosSinGuardar && (
-                <button className="btn btn-outline-warning btn-sm" onClick={() => guardarAhora()}
-                  title="Hay cambios sin guardar. Haga clic para guardarlos ahora.">
-                  <i className="bi bi-cloud-arrow-up me-1"></i>Guardado pendiente
-                </button>
-              )}
-              {!guardando && !errorGuardado && !cambiosSinGuardar && guardadoEn && (
-                <span className="badge bg-success-subtle text-success border border-success-subtle fw-normal"
-                  title="El avance se guarda automáticamente en la base de datos">
-                  <i className="bi bi-cloud-check me-1"></i>
-                  Guardado en la base de datos {new Date(guardadoEn).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              )}
-            </>
+            </button>
           )}
           {(filas.length > 0 || paso > 1) && (
             <button className="btn btn-outline-danger btn-sm" onClick={descartarBorrador}
