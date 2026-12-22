@@ -307,7 +307,7 @@ export default function ActivosPage() {
                     <ThOrden campo="nombre_activo_f">Nombre</ThOrden>
                     <th>Cant.</th>
                     <ThOrden campo="categoria">Categoría</ThOrden>
-                    <th>Congregación</th>
+                    <ThOrden campo="congregacion__nombre">Congregación</ThOrden>
                     <ThOrden campo="ubicacion">Ubicación</ThOrden>
                     <ThOrden campo="estado_actual">Estado</ThOrden>
                     <th className="text-center">Fotos</th>

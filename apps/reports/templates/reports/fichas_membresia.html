@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fichas de Membresía</title>
+{% include 'reports/ficha_membresia_estilos.html' %}
+<style>
+  .ficha-membresia + .ficha-membresia { break-before: page; page-break-before: always; }
+  .sin-registros { margin: 30px auto; max-width: 600px; padding: 16px; border: 1px solid #999; text-align: center; font-size: 14px; }
+  .acciones { margin: 0 0 14px; text-align: center; }
+  @media screen {
+    .ficha-membresia { margin-bottom: 24px; padding-bottom: 18px; border-bottom: 2px solid #bbb; }
+  }
+  @media print {
+    .ficha-membresia { margin: 0; padding: 0; border: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="no-print acciones">
+    <button type="button" onclick="window.print()">Imprimir / Guardar como PDF</button>
+  </div>
+  {% for ficha_html in fichas_html %}
+    <article class="ficha-membresia">{{ ficha_html|safe }}</article>
+  {% empty %}
+    <p class="sin-registros">No se encontraron membresías con los filtros seleccionados.</p>
+  {% endfor %}
+</body>
+</html>

@@ -548,6 +548,7 @@ export default function MembresiaPage() {
   const [mapaAbierto, setMapaAbierto] = useState(false);
   const [mapaMiembros, setMapaMiembros] = useState([]);
   const [mapaCargando, setMapaCargando] = useState(false);
+  const [imprimiendoFichas, setImprimiendoFichas] = useState(false);
   const [congregaciones, setCongregaciones] = useState([]);
   const [estadosMembresia, setEstadosMembresia] = useState([]);
 
@@ -805,6 +806,33 @@ export default function MembresiaPage() {
     }
   };
 
+  const imprimirFichas = async () => {
+    const w = window.open('', '_blank');
+    if (!w) { toast.error('El navegador bloqueó la ventana emergente.'); return; }
+    setImprimiendoFichas(true);
+    try {
+      const params = {};
+      if (busqueda) params.search = busqueda;
+      if (orden) params.ordering = (orden.dir === 'desc' ? '-' : '') + orden.campo;
+      if (filtros.estado) params.estado = filtros.estado;
+      if (filtros.bautizados !== '') params.sw_bautizado = filtros.bautizados;
+      if (filtros.promesados !== '') params.sw_promesado = filtros.promesados;
+      if (filtros.congregacion) params.congregacion = filtros.congregacion;
+      if (filtros.activo !== '') params.activo = filtros.activo;
+      const res = await API.get('/reports/fichas-membresia/', { params, responseType: 'text' });
+      w.document.open();
+      w.document.write(res.data);
+      w.document.close();
+      w.document.title = 'Fichas de Membresía';
+      w.focus();
+    } catch (err) {
+      w.close();
+      toast.error(err?.response?.data?.detail || 'No se pudieron generar las fichas');
+    } finally {
+      setImprimiendoFichas(false);
+    }
+  };
+
   // ── Consultar cédula en Terceros ────────────────────────────────────────
   const cargarTercero = async (cedula) => {
     if (!cedula || editando) return;
@@ -1032,6 +1060,13 @@ export default function MembresiaPage() {
               <button className="btn btn-sm btn-outline-success"
                 onClick={abrirMapa} disabled={!filtros.congregacion || mapaCargando}>
                 <i className="bi bi-map me-1"></i>Ver mapa
+              </button>
+              <button className="btn btn-sm btn-outline-primary"
+                onClick={imprimirFichas} disabled={imprimiendoFichas || loading || total === 0}>
+                {imprimiendoFichas
+                  ? <span className="spinner-border spinner-border-sm me-1"></span>
+                  : <i className="bi bi-printer me-1"></i>}
+                Imprimir Fichas
               </button>
               {hayFiltros && (
                 <button className="btn btn-sm btn-outline-danger"

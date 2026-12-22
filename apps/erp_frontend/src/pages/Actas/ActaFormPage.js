@@ -234,12 +234,12 @@ export default function ActaFormPage() {
             </div>
           </div>
 
-          <div className="mb-3">
+          <div className="mb-5 pb-2">
             <label className="form-label small fw-semibold">Contenido del acta</label>
-            <RichTextEditor value={form.contenido} onChange={v => setForm(f => ({ ...f, contenido: v }))} height={400} />
+            <RichTextEditor value={form.contenido} onChange={v => setForm(f => ({ ...f, contenido: v }))} height={350} />
           </div>
 
-          <div className="d-flex gap-2 mb-4">
+          <div className="d-flex gap-2 mb-4 mt-4">
             <button type="submit" className="btn btn-success" disabled={saving}>
               {saving ? <span className="spinner-border spinner-border-sm"></span> : <><i className="bi bi-check2 me-1"></i>Guardar</>}
             </button>

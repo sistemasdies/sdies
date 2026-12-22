@@ -95,6 +95,7 @@ class ActivoFViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
     ordering_fields = ['id_activo_f', 'nombre_activo_f', 'categoria', 'categoria__nombre_categoria',
                        'ubicacion', 'ubicacion__descripcion',
                        'estado_actual', 'estado_actual__descripcion_estado_activo_f',
+                       'congregacion', 'congregacion__nombre',
                        'fecha_adquisicion', 'valor_compra']
     ordering = ['id_activo_f']
     queryset = ActivoF.objects.all().select_related('categoria', 'ubicacion', 'congregacion', 'responsable', 'estado_actual')

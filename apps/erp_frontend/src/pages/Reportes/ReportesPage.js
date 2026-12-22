@@ -122,7 +122,21 @@ export default function ReportesPage() {
   const filaVer = (r) => (niveles.length === 0 || niveles.includes(r.nivel)) && (mostrarCeros || !filaEsCero(r));
 
   const CSS_PRINT = `
-    @page { size: A4 portrait; margin: 10mm; }
+    @page {
+      size: A4 portrait;
+      margin: 10mm 10mm 20mm;
+      @bottom-right {
+        content: "p. " counter(page) "/" counter(pages);
+        display: block;
+        width: 100%;
+        text-align: right;
+        vertical-align: middle;
+        font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+        font-size: 10px;
+        font-weight: 600;
+        color: #111;
+      }
+    }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; }
     body { font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: 11px; color: #111; }
@@ -159,10 +173,12 @@ export default function ReportesPage() {
       <thead><tr>${mostrarCuenta ? '<th>Código</th>' : ''}<th>Descripción</th><th class="num">Saldo</th></tr></thead>
       <tbody>
         ${(filas || []).map(c => {
-          const pad = c.nivel ? (c.nivel - 1) * 12 : 0;
+          const nivel = parseInt(c.nivel, 10) || 1;
+          const pad = (nivel - 1) * 12;
           const bold = c.es_padre ? 'font-weight:600;' : '';
-          return `<tr>
-            ${mostrarCuenta ? `<td><code>${esc(c.codigo)}</code></td>` : ''}
+          const fontSize = nivel === 1 ? 'font-size:13px;' : (nivel === 2 ? 'font-size:12px;' : '');
+          return `<tr style="${fontSize}">
+            ${mostrarCuenta ? `<td><code style="${fontSize}">${esc(c.codigo)}</code></td>` : ''}
             <td style="padding-left:${pad}px;${bold}">${esc(c.descripcion)}</td>
             <td class="num" style="${bold}">${esc(formatMoney(c.saldo))}</td>
           </tr>`;
@@ -184,9 +200,9 @@ export default function ReportesPage() {
   };
 
   const TITULOS = {
-    balance_general: 'Balance General',
-    estado_resultados: 'Estado de Resultados',
-    balance_comprobacion: 'Balance de Comprobación',
+    balance_general: 'Bilan comptable',
+    estado_resultados: 'Compte de résultats',
+    balance_comprobacion: 'Balance des comptes / Balance générale',
   };
 
   const buildHtml = () => {
@@ -196,10 +212,20 @@ export default function ReportesPage() {
     const orgLogo   = org?.LogoDeLaOrganizacion || '';
     const piePartes = [org?.direccion, org?.email, org?.telefono]
       .map(x => String(x || '').trim()).filter(Boolean).map(esc);
+    const filasCuentas = [
+      ...(dataR.rows || []),
+      ...(dataR.activos || []), ...(dataR.pasivos || []),
+      ...(dataR.patrimonio || []), ...(dataR.ingresos_rows || []),
+      ...(dataR.gastos_rows || []),
+    ];
+    const descripcionCuenta = (codigo, defecto) =>
+      opciones.cuentas.find(c => c.codigo === codigo)?.descripcion
+      || filasCuentas.find(c => c.codigo === codigo)?.descripcion
+      || defecto;
 
     const fechaTexto = tipo === 'balance_general'
-      ? `Al ${esc(hasta)}`
-      : `Desde ${esc(desde)} hasta ${esc(hasta)}`;
+      ? esc(hasta)
+      : `${esc(desde)} — ${esc(hasta)}`;
 
     const encabezado = `
       <div class="enc">
@@ -220,18 +246,18 @@ export default function ReportesPage() {
 
     if (tipo === 'balance_general') {
       cuerpo = `
-        <div class="ecuacion">Activos ${esc(formatMoney(dataR.total_activos))} = Pasivos ${esc(formatMoney(dataR.total_pasivos))} + Patrimonio ${esc(formatMoney(dataR.total_patrimonio))} + Ingresos ${esc(formatMoney(dataR.ingresos))} - Gastos ${esc(formatMoney(dataR.gastos))}</div>
-        ${seccion('ACTIVOS — Clase 1', '#198754', dataR.activos, dataR.total_activos, 'Total Activos')}
-        ${seccion('PASIVOS — Clase 2', '#dc3545', dataR.pasivos, dataR.total_pasivos, 'Total Pasivos')}
-        ${seccion('PATRIMONIO — Clase 3', '#0d6efd', dataR.patrimonio, dataR.total_patrimonio, 'Total Patrimonio')}
-        ${seccion('INGRESOS — Clase 4', '#0dcaf0', dataR.ingresos_rows, dataR.ingresos, 'Total Ingresos')}
-        ${seccion('GASTOS — Clase 5', '#6c757d', dataR.gastos_rows, dataR.gastos, 'Total Gastos')}
+        <div class="ecuacion">${esc(descripcionCuenta('1', 'Activos'))} ${esc(formatMoney(dataR.total_activos))} = ${esc(descripcionCuenta('2', 'Pasivos'))} ${esc(formatMoney(dataR.total_pasivos))} + ${esc(descripcionCuenta('3', 'Patrimonio'))} ${esc(formatMoney(dataR.total_patrimonio))} + ${esc(descripcionCuenta('4', 'Ingresos'))} ${esc(formatMoney(dataR.ingresos))} - ${esc(descripcionCuenta('5', 'Gastos'))} ${esc(formatMoney(dataR.gastos))}</div>
+        ${seccion(descripcionCuenta('1', 'ACTIVOS'), '#198754', dataR.activos, dataR.total_activos, `Total ${descripcionCuenta('1', 'ACTIVOS')}`)}
+        ${seccion(descripcionCuenta('2', 'PASIVOS'), '#dc3545', dataR.pasivos, dataR.total_pasivos, `Total ${descripcionCuenta('2', 'PASIVOS')}`)}
+        ${seccion(descripcionCuenta('3', 'PATRIMONIO'), '#0d6efd', dataR.patrimonio, dataR.total_patrimonio, `Total ${descripcionCuenta('3', 'PATRIMONIO')}`)}
+        ${seccion(descripcionCuenta('4', 'INGRESOS'), '#0dcaf0', dataR.ingresos_rows, dataR.ingresos, `Total ${descripcionCuenta('4', 'INGRESOS')}`)}
+        ${seccion(descripcionCuenta('5', 'GASTOS'), '#fd7e14', dataR.gastos_rows, dataR.gastos, `Total ${descripcionCuenta('5', 'GASTOS')}`)}
       `;
     } else if (tipo === 'estado_resultados') {
       const util = dataR.utilidad;
       cuerpo = `
-        ${seccion('INGRESOS — Clase 4', '#0dcaf0', dataR.ingresos_rows, dataR.ingresos, 'Total Ingresos')}
-        ${seccion('GASTOS — Clase 5', '#6c757d', dataR.gastos_rows, dataR.gastos, 'Total Gastos')}
+        ${seccion(descripcionCuenta('4', 'INGRESOS'), '#0dcaf0', dataR.ingresos_rows, dataR.ingresos, `Total ${descripcionCuenta('4', 'INGRESOS')}`)}
+        ${seccion(descripcionCuenta('5', 'GASTOS'), '#fd7e14', dataR.gastos_rows, dataR.gastos, `Total ${descripcionCuenta('5', 'GASTOS')}`)}
         <table>
           <tr class="tot">
             <td>${util >= 0 ? 'UTILIDAD DEL PERÍODO' : 'PÉRDIDA DEL PERÍODO'}</td>
@@ -257,14 +283,20 @@ export default function ReportesPage() {
             <th class="num">Créditos</th><th class="num">Nuevo Saldo</th>
           </tr></thead>
           <tbody>
-            ${filas.map(r => `<tr>
-              ${mostrarCuenta ? `<td><code>${esc(r.codigo)}</code></td>` : ''}
-              <td>${esc(r.descripcion)}</td>
-              <td class="num">${esc(formatMoney(r.anterior))}</td>
-              <td class="num">${esc(formatMoney(r.debitos))}</td>
-              <td class="num">${esc(formatMoney(r.creditos))}</td>
-              <td class="num">${esc(formatMoney(r.saldo))}</td>
-            </tr>`).join('')}
+            ${filas.map(r => {
+              const indentDesc = r.tipo === 'cuenta'
+                ? Math.max(0, (parseInt(r.nivel, 10) || 1) - 1)
+                : (r.tipo === 'centro' ? 4 : 5);
+              const bold = r.es_padre ? 'font-weight:600;' : '';
+              return `<tr style="${bold}">
+                ${mostrarCuenta ? `<td><code>${esc(r.codigo)}</code></td>` : ''}
+                <td style="padding-left:${indentDesc * 16 + 4}px">${esc(r.descripcion)}</td>
+                <td class="num">${esc(formatMoney(r.anterior))}</td>
+                <td class="num">${esc(formatMoney(r.debitos))}</td>
+                <td class="num">${esc(formatMoney(r.creditos))}</td>
+                <td class="num">${esc(formatMoney(r.saldo))}</td>
+              </tr>`;
+            }).join('')}
             ${filaTotales}
           </tbody>
         </table>
@@ -449,7 +481,7 @@ export default function ReportesPage() {
               <div className="col-md-4">
                 <div className="card border-0 shadow-sm h-100">
                   <div className="card-header bg-success text-white fw-semibold">
-                    <i className="bi bi-bank me-2"></i>ACTIVOS — Clase 1
+                    <i className="bi bi-bank me-2"></i>ACTIVOS
                   </div>
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
@@ -471,7 +503,7 @@ export default function ReportesPage() {
               <div className="col-md-4">
                 <div className="card border-0 shadow-sm h-100">
                   <div className="card-header bg-danger text-white fw-semibold">
-                    <i className="bi bi-credit-card me-2"></i>PASIVOS — Clase 2
+                    <i className="bi bi-credit-card me-2"></i>PASIVOS
                   </div>
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
@@ -493,7 +525,7 @@ export default function ReportesPage() {
               <div className="col-md-4">
                 <div className="card border-0 shadow-sm h-100">
                   <div className="card-header bg-primary text-white fw-semibold">
-                    <i className="bi bi-shield-check me-2"></i>PATRIMONIO — Clase 3
+                    <i className="bi bi-shield-check me-2"></i>PATRIMONIO
                   </div>
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
@@ -517,7 +549,7 @@ export default function ReportesPage() {
               <div className="col-md-6">
                 <div className="card border-0 shadow-sm h-100">
                   <div className="card-header bg-info text-white fw-semibold">
-                    <i className="bi bi-graph-up-arrow me-2"></i>INGRESOS — Clase 4
+                    <i className="bi bi-graph-up-arrow me-2"></i>INGRESOS
                   </div>
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
@@ -537,7 +569,7 @@ export default function ReportesPage() {
               <div className="col-md-6">
                 <div className="card border-0 shadow-sm h-100">
                   <div className="card-header bg-secondary text-white fw-semibold">
-                    <i className="bi bi-graph-down-arrow me-2"></i>GASTOS — Clase 5
+                    <i className="bi bi-graph-down-arrow me-2"></i>GASTOS
                   </div>
                   <div className="table-responsive" style={{maxHeight:400,overflowY:'auto'}}>
                     <table className="table table-sm mb-0">
@@ -564,7 +596,7 @@ export default function ReportesPage() {
             <div className="col-md-6">
               <div className="card border-0 shadow-sm">
                 <div className="card-header bg-info text-white fw-semibold">
-                  <i className="bi bi-graph-up-arrow me-2"></i>INGRESOS — Clase 4
+                  <i className="bi bi-graph-up-arrow me-2"></i>INGRESOS
                 </div>
                 <div className="table-responsive" style={{maxHeight:350,overflowY:'auto'}}>
                   <table className="table table-sm mb-0">
@@ -584,7 +616,7 @@ export default function ReportesPage() {
             <div className="col-md-6">
               <div className="card border-0 shadow-sm">
                 <div className="card-header bg-secondary text-white fw-semibold">
-                  <i className="bi bi-graph-down-arrow me-2"></i>GASTOS — Clase 5
+                  <i className="bi bi-graph-down-arrow me-2"></i>GASTOS
                 </div>
                 <div className="table-responsive" style={{maxHeight:350,overflowY:'auto'}}>
                   <table className="table table-sm mb-0">

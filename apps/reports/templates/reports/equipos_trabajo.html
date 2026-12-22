@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Directivas y equipos de trabajo</title>
+<style>
+  * { box-sizing: border-box; }
+  body { max-width: 1000px; margin: 24px auto; padding: 0 20px; color: #222; font-family: Arial, sans-serif; font-size: 14px; line-height: 1.4; }
+  h1 { margin: 0 0 5px; font-size: 21px; text-align: center; }
+  h2 { margin: 0 0 9px; padding: 6px 9px; background: #e9ecef; border-left: 4px solid #555; font-size: 17px; }
+  .congregacion { margin: 0 0 20px; color: #666; font-size: 12px; text-align: center; }
+  .congregacion-seccion + .congregacion-seccion { break-before: page; page-break-before: always; }
+  .area { margin: 0 0 25px; }
+  .codigo { color: #666; font-size: 11px; font-weight: normal; }
+  .integrante { display: flex; gap: 10px; padding: 7px 4px; border-bottom: 1px solid #ddd; break-inside: avoid; page-break-inside: avoid; }
+  .cargo { flex: 0 0 18%; min-width: 0; overflow-wrap: anywhere; }
+  .responsable { flex: 0 0 30%; min-width: 0; overflow: hidden; font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
+  .comentarios { flex: 1; min-width: 0; color: #555; font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
+  .sin-registros { padding: 15px; border: 1px solid #bbb; color: #555; text-align: center; }
+  .acciones { margin-bottom: 22px; text-align: center; }
+  button { padding: 8px 14px; cursor: pointer; }
+  @page { margin: 18mm 16mm; }
+  @media (max-width: 600px) {
+    body { padding: 0 10px; font-size: 12px; }
+    h1 { font-size: 17px; }
+    .integrante { gap: 8px; }
+    .cargo { flex-basis: 22%; }
+    .responsable { flex-basis: 30%; }
+  }
+  @media print {
+    body { max-width: none; margin: 0; padding: 0; color: #000; font-size: 11pt; }
+    .no-print { display: none; }
+    h2 { background: #eee; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+  <div class="no-print acciones">
+    <button type="button" onclick="window.print()">Imprimir / Guardar como PDF</button>
+  </div>
+  {% for seccion in secciones %}
+    <section class="congregacion-seccion">
+      <h1>{{ titulo }}</h1>
+      <p class="congregacion"><span class="periodo">{{ periodo }}</span> &nbsp;·&nbsp; Congregación: {{ seccion.congregacion.codigo }} — {{ seccion.congregacion.nombre }}</p>
+      {% for grupo in seccion.areas %}
+        <section class="area">
+          <h2>{{ grupo.area.nombre_area }} <span class="codigo">({{ grupo.area.codigo_area }})</span></h2>
+          {% for equipo in grupo.equipos %}
+            <div class="integrante">
+              <div class="cargo">{{ equipo.cargo.nombre_cargo }}</div>
+              <div class="responsable" title="{{ equipo.responsable.nombre_completo }}"><strong>{{ equipo.responsable.nombre_completo }}</strong></div>
+              <div class="comentarios">{% if equipo.comentarios %}{{ equipo.comentarios|linebreaksbr }}{% endif %}</div>
+            </div>
+          {% endfor %}
+        </section>
+      {% empty %}
+        <p class="sin-registros">No hay directivas ni equipos de trabajo vigentes para este año en esta congregación.</p>
+      {% endfor %}
+    </section>
+  {% endfor %}
+</body>
+</html>

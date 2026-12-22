@@ -5,6 +5,7 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from django.db import transaction
 from django.db.models import Sum, Count, CharField, OuterRef, Subquery, Exists, Q, Value, BooleanField
 from django.core.exceptions import ValidationError as DjangoValidationError
 from apps.accounting.models import (
@@ -16,6 +17,9 @@ from apps.accounting.serializers.movicont import (
 )
 from apps.users.services.scopes import (
     user_scope, validar_fecha_cierre, linea_permitida,
+)
+from apps.accounting.services.cierre_periodo import (
+    CierrePeriodoError, asignar_numero, generar_propuesta, siguiente_numero,
 )
 from apps.core.utils.pagination import StandardPagination
 from apps.audit.models import AuditLog
@@ -744,6 +748,54 @@ class MoviContViewSet(viewsets.GenericViewSet):
             f.vr_creditos = 0
             f.save(update_fields=['observacion', 'vr_debitos', 'vr_creditos'])
         return Response({'detail': 'Movimiento anulado.'})
+
+    @action(detail=False, methods=['post'], url_path='cierre-periodo/propuesta')
+    def cierre_periodo_propuesta(self, request):
+        """Agrupa cuentas 4/5 y presenta el asiento de cierre sin escribir."""
+        try:
+            propuesta = generar_propuesta(request.data)
+            numero = siguiente_numero(propuesta['cod_comprob'])
+            propuesta['registros'] = asignar_numero(propuesta['registros'], numero)
+            propuesta['num_comprob'] = numero
+            return Response(propuesta)
+        except CierrePeriodoError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], url_path='cierre-periodo/exportar')
+    def cierre_periodo_exportar(self, request):
+        """Simula o importa el cierre; en modo real todo se revierte si hay errores."""
+        simular = request.data.get('simular') in (True, 1, '1', 'true', 'True')
+        try:
+            with transaction.atomic():
+                propuesta = generar_propuesta(request.data)
+                if propuesta['cierre_existente']:
+                    raise CierrePeriodoError(
+                        'Ya existe un cierre con el mismo libro, fecha y DocRef. '
+                        'Genere una propuesta con otros parámetros.')
+                if not propuesta['registros']:
+                    raise CierrePeriodoError('No hay líneas de cierre para importar.')
+
+                comprobante = Comprobante.objects.select_for_update().get(
+                    codigo=propuesta['cod_comprob'], deleted=False)
+                numero = (siguiente_numero(comprobante.codigo) if simular
+                          else comprobante.next_number())
+                registros = asignar_numero(propuesta['registros'], numero)
+                resultado = importar_registros(
+                    request.user, registros, 'solo_nuevos', simular)
+                resultado.update({
+                    **propuesta,
+                    'registros': registros,
+                    'num_comprob': numero,
+                })
+                if not simular and resultado['errores']:
+                    transaction.set_rollback(True)
+                    return Response(resultado, status=status.HTTP_400_BAD_REQUEST)
+                return Response(resultado)
+        except CierrePeriodoError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Comprobante.DoesNotExist:
+            return Response({'detail': 'El libro de cierre ya no existe.'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=False, methods=['post'], url_path='importar')
     def importar(self, request):

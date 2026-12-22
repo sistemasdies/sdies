@@ -15,6 +15,7 @@ import SelectorAreaTrabajo from '../../components/common/SelectorAreaTrabajo';
 import SelectorCargo from '../../components/common/SelectorCargo';
 import SelectorCongregacion from '../../components/common/SelectorCongregacion';
 import SelectorMembresia from '../../components/common/SelectorMembresia';
+import API from '../../api/client';
 import toast from 'react-hot-toast';
 import { usePerm } from '../../hooks/usePerm';
 
@@ -68,6 +69,7 @@ export default function EquiposTrabajoPage() {
 
   const [lista, setLista] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [imprimiendo, setImprimiendo] = useState(false);
   const [busqueda, setBusqueda] = useState('');
   const [pagina, setPagina] = useState(1);
   const [total, setTotal] = useState(0);
@@ -148,6 +150,34 @@ export default function EquiposTrabajoPage() {
       direccion: o.campo === campo && o.direccion === 'asc' ? 'desc' : 'asc',
     }));
     setPagina(1);
+  };
+
+  const puedeImprimir = filtros.congregacion.length > 0 && !!filtros.vigencia_desde_desde;
+
+  const imprimir = async () => {
+    if (!puedeImprimir) return;
+    const w = window.open('', '_blank');
+    if (!w) { toast.error('El navegador bloqueó la ventana emergente.'); return; }
+    setImprimiendo(true);
+    try {
+      const res = await API.get('/reports/equipos-trabajo/', {
+        params: {
+          congregacion: filtros.congregacion.join(','),
+          anio: filtros.vigencia_desde_desde.slice(0, 4),
+        },
+        responseType: 'text',
+      });
+      w.document.open();
+      w.document.write(res.data);
+      w.document.close();
+      w.document.title = `Directivas de trabajo ${filtros.vigencia_desde_desde.slice(0, 4)}`;
+      w.focus();
+    } catch (err) {
+      w.close();
+      toast.error(mensajeError(err, 'No se pudo generar la impresión'));
+    } finally {
+      setImprimiendo(false);
+    }
   };
 
   const abrirNuevo = () => {
@@ -268,6 +298,15 @@ export default function EquiposTrabajoPage() {
       <div className="p-4">
         <PageHeader title="Equipos de Trabajo"
           subtitle={`${total} registro${total === 1 ? '' : 's'}`}>
+          <button className="btn btn-outline-primary" onClick={imprimir}
+            disabled={!puedeImprimir || imprimiendo}
+            title={puedeImprimir ? 'Imprimir directivas del año seleccionado'
+              : 'Seleccione al menos una congregación y una fecha Vigencia desde'}>
+            {imprimiendo
+              ? <span className="spinner-border spinner-border-sm me-1"></span>
+              : <i className="bi bi-printer me-1"></i>}
+            Imprimir
+          </button>
           <button className="btn btn-success" onClick={abrirNuevo} disabled={!canAdd}>
             <i className="bi bi-plus-lg me-1"></i>Nuevo registro
           </button>

@@ -2,7 +2,8 @@ from django.urls import path
 from .views import (BalanceGeneralView, EstadoResultadosView,
                     BalanceComprobacionView, AuxiliaresView,
                     ComparativoMesesView, ExportarReporteView,
-                    BackupExportView, BackupImportView, FichaMembresiaView)
+                    BackupExportView, BackupImportView, FichaMembresiaView,
+                    FichasMembresiaView, EquiposTrabajoReporteView)
 from .exportar_datos import ExportarDatosView, ExportarTodoView
 urlpatterns = [
     path('balance-general/',     BalanceGeneralView.as_view(),     name='balance-general'),
@@ -16,4 +17,8 @@ urlpatterns = [
     path('backup-export/',       BackupExportView.as_view(),       name='backup-export'),
     path('backup-import/',       BackupImportView.as_view(),       name='backup-import'),
     path('ficha-membresia/',     FichaMembresiaView.as_view(),     name='ficha-membresia'),
+    path('fichas-membresia/',    FichasMembresiaView.as_view({'get': 'list'}),
+         name='fichas-membresia'),
+    path('equipos-trabajo/',     EquiposTrabajoReporteView.as_view(),
+         name='reporte-equipos-trabajo'),
 ]

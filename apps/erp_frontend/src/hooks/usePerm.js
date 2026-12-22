@@ -14,6 +14,7 @@ const MODULE_MAP = {
   '/informes/comparativo-meses': 'saldos_meses',
   '/informes/presupuesto-vs-real': 'presupuesto',
   '/procesos/generar-presupuesto': 'generar_presupuesto',
+  '/procesos/cierre-periodo': 'periodos',
   '/importar':            'importar',
   '/procesos/exportar-datos': 'exportar',
   '/procesos/correccion-datos': 'correccion_datos',

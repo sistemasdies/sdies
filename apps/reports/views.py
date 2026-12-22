@@ -1,6 +1,8 @@
 ﻿import datetime
+from itertools import groupby
 
 from django.conf import settings
+from django.db.models import Q
 from django.http import StreamingHttpResponse, HttpResponse
 from django.template.loader import render_to_string
 from django.utils.timezone import now
@@ -13,13 +15,15 @@ from rest_framework.parsers import MultiPartParser, FormParser
 
 from apps.reports.services import backup
 from django.shortcuts import get_object_or_404
-from apps.membresia.models import Membresia, EstadoCivil, TipoMatrimonio, EstadoMembresia
+from apps.congregacion.models import Congregacion
+from apps.membresia.models import Membresia, EquipoTrabajo, EstadoCivil, TipoMatrimonio
+from apps.membresia.views.membresia_views import MembresiaViewSet
 from apps.organizacion.models.datos_generales import DatosGenerales
 from apps.reports.services.balance_sheet import ReportService
 from apps.reports.services.auxiliares import auxiliares, CAMPOS_ORDEN
 from apps.reports.services.comparativo import comparativo_meses, PeriodoInvalido
 from apps.accounting.services.balance_service import BalanceService
-from apps.users.services.scopes import scope_para_informes
+from apps.users.services.scopes import scope_para_informes, user_scope
 from apps.users.services.role_context import es_superusuario_efectivo
 
 
@@ -259,6 +263,89 @@ class BackupImportView(APIView):
             'salida': salida[:2000],
         })
 
+
+def _contexto_ficha_membresia(membresia, org=None, fecha_hoy=None):
+    """Arma el contexto compartido por la ficha individual y el reporte en lote."""
+    tercero = membresia.tercero
+    org = org if org is not None else DatosGenerales.get_solo()
+    return {
+        'fecha_hoy': fecha_hoy or datetime.date.today(),
+        'org_nombre': org.NombreOrganizacion,
+        'org_logo': org.LogoDeLaOrganizacion,
+        'nombre_completo': membresia.nombre_completo,
+        'membresia_id': str(membresia.id),
+        'foto': membresia.foto or '',
+        'cedula': tercero.cedula,
+        'fecha_nacimiento': tercero.fecha_nacimiento,
+        'lugar_nacimiento': tercero.lugar_nacimiento,
+        'sexo': tercero.sexo,
+        'sexo_label': ('Masculino' if tercero.sexo == 'M' else
+                       ('Femenino' if tercero.sexo == 'F' else tercero.sexo)),
+        'tipo_sangre': membresia.tipo_sangre or '',
+        'estado_civil': membresia.estado_civil,
+        'estado_civil_label': dict(EstadoCivil.choices).get(
+            membresia.estado_civil, membresia.estado_civil),
+        'tipo_matrimonio': membresia.tipo_matrimonio,
+        'tipo_matrimonio_label': dict(TipoMatrimonio.choices).get(
+            membresia.tipo_matrimonio, membresia.tipo_matrimonio),
+        'nombre_conyuge': membresia.nombre_conyuge,
+        'fecha_matrimonio': membresia.fecha_matrimonio,
+        'lugar_matrimonio': membresia.lugar_matrimonio,
+        'nombre_oficiado_por': membresia.nombre_oficiado_por,
+        'nombre_papa': membresia.nombre_papa,
+        'nombre_mama': membresia.nombre_mama,
+        'personas_a_cargo': membresia.personas_a_cargo,
+        'estado': membresia.estado_id if membresia.estado_id else '',
+        'estado_label': membresia.estado.descripcion if membresia.estado else '',
+        'activo': membresia.activo,
+        'direccion': tercero.direccion,
+        'barrio': tercero.barrio,
+        'codigo_postal': tercero.codigo_postal,
+        'distrito': tercero.distrito,
+        'telefono1': tercero.telefono1,
+        'celular': tercero.celular,
+        'email': tercero.email,
+        'escolaridad': membresia.escolaridad,
+        'profesion': membresia.profesion,
+        'ocupacion': membresia.ocupacion,
+        'lugar_de_trabajo': membresia.lugar_de_trabajo,
+        'telefono_trabajo': membresia.telefono_trabajo,
+        'comentarios_academico_laboral': membresia.comentarios_academico_laboral,
+        'congregacion': membresia.congregacion,
+        'congregacion_nombre': (membresia.congregacion.nombre
+                                if membresia.congregacion else ''),
+        'sw_bautizado': membresia.sw_bautizado,
+        'serial_bautismo': membresia.serial_bautismo,
+        'fecha_bautismo': membresia.fecha_bautismo,
+        'lugar_bautismo': membresia.lugar_bautismo,
+        'pastor_que_bautizo': membresia.pastor_que_bautizo,
+        'sw_promesado': membresia.sw_promesado,
+        'serial_membresia': membresia.serial_membresia,
+        'fecha_promesado': membresia.fecha_promesado,
+        'lugar_promesado': membresia.lugar_promesado,
+        'congregacion_anterior': membresia.congregacion_anterior,
+        'salio_para': membresia.salio_para,
+        'fecha_llegada': membresia.fecha_llegada,
+        'fecha_salida': membresia.fecha_salida,
+        'comentarios_eclesiales': membresia.comentarios_eclesiales,
+        'politica_datos_chk1': membresia.politica_datos_chk1,
+        'politica_datos_chk2': membresia.politica_datos_chk2,
+        'politica_datos_chk3': membresia.politica_datos_chk3,
+        'politica_datos_chk4': membresia.politica_datos_chk4,
+        'comentario_familiar': membresia.comentario_familiar,
+        'comentarios': tercero.comentarios,
+        'folio_reg_civil': membresia.folio_reg_civil,
+        'fecha_fallecido': membresia.fecha_fallecido,
+        'oficina_reg_civil': membresia.oficina_reg_civil,
+        'lugar_fallecimiento': membresia.lugar_fallecimiento,
+    }
+
+
+def _html_response(template, context):
+    html = render_to_string(template, context)
+    return HttpResponse(html, content_type='text/html; charset=utf-8')
+
+
 class FichaMembresiaView(APIView):
     module = 'reportes'
     permission_classes = [IsAuthenticated]
@@ -266,78 +353,129 @@ class FichaMembresiaView(APIView):
     def get(self, request):
         mid = request.query_params.get('id')
         if not mid:
-            return Response({'detail': 'Debe indicar id de la membresia.'}, status=status.HTTP_400_BAD_REQUEST)
-        m = get_object_or_404(Membresia, pk=mid)
-        t = m.tercero
+            return Response({'detail': 'Debe indicar id de la membresia.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        membresia = get_object_or_404(Membresia, pk=mid)
+        return _html_response(
+            'reports/ficha_membresia.html', _contexto_ficha_membresia(membresia))
+
+
+class FichasMembresiaView(MembresiaViewSet):
+    """Fichas imprimibles con exactamente los filtros del listado de membresías."""
+    module = 'reportes'
+    permission_classes = [IsAuthenticated]
+    pagination_class = None
+
+    def list(self, request, *args, **kwargs):
+        membresias = self.filter_queryset(self.get_queryset())
         org = DatosGenerales.get_solo()
-        context = {
-            'fecha_hoy': datetime.date.today(),
-            'org_nombre': org.NombreOrganizacion,
-            'org_logo': org.LogoDeLaOrganizacion,
-            'nombre_completo': m.nombre_completo,
-            'membresia_id': str(m.id),
-            'foto': m.foto or '',
-            'org_logo': org.LogoDeLaOrganizacion,
-            'org_nombre': org.NombreOrganizacion,
-            'cedula': t.cedula,
-            'fecha_nacimiento': t.fecha_nacimiento,
-            'lugar_nacimiento': t.lugar_nacimiento,
-            'sexo': t.sexo,
-            'sexo_label': 'Masculino' if t.sexo == 'M' else ('Femenino' if t.sexo == 'F' else t.sexo),
-            'tipo_sangre': m.tipo_sangre or '',
-            'estado_civil': m.estado_civil,
-            'estado_civil_label': dict(EstadoCivil.choices).get(m.estado_civil, m.estado_civil),
-            'tipo_matrimonio': m.tipo_matrimonio,
-            'tipo_matrimonio_label': dict(TipoMatrimonio.choices).get(m.tipo_matrimonio, m.tipo_matrimonio),
-            'nombre_conyuge': m.nombre_conyuge,
-            'fecha_matrimonio': m.fecha_matrimonio,
-            'lugar_matrimonio': m.lugar_matrimonio,
-            'nombre_oficiado_por': m.nombre_oficiado_por,
-            'nombre_papa': m.nombre_papa,
-            'nombre_mama': m.nombre_mama,
-            'personas_a_cargo': m.personas_a_cargo,
-            'estado': m.estado_id if m.estado_id else '',
-            'estado_label': (m.estado.descripcion if m.estado else ''),
-            'activo': m.activo,
-            'direccion': t.direccion,
-            'barrio': t.barrio,
-            'codigo_postal': t.codigo_postal,
-            'distrito': t.distrito,
-            'telefono1': t.telefono1,
-            'celular': t.celular,
-            'email': t.email,
-            'escolaridad': m.escolaridad,
-            'profesion': m.profesion,
-            'ocupacion': m.ocupacion,
-            'lugar_de_trabajo': m.lugar_de_trabajo,
-            'telefono_trabajo': m.telefono_trabajo,
-            'comentarios_academico_laboral': m.comentarios_academico_laboral,
-            'congregacion': m.congregacion,
-            'congregacion_nombre': (m.congregacion.nombre if m.congregacion else ''),
-            'sw_bautizado': m.sw_bautizado,
-            'serial_bautismo': m.serial_bautismo,
-            'fecha_bautismo': m.fecha_bautismo,
-            'lugar_bautismo': m.lugar_bautismo,
-            'pastor_que_bautizo': m.pastor_que_bautizo,
-            'sw_promesado': m.sw_promesado,
-            'serial_membresia': m.serial_membresia,
-            'fecha_promesado': m.fecha_promesado,
-            'lugar_promesado': m.lugar_promesado,
-            'congregacion_anterior': m.congregacion_anterior,
-            'salio_para': m.salio_para,
-            'fecha_llegada': m.fecha_llegada,
-            'fecha_salida': m.fecha_salida,
-            'comentarios_eclesiales': m.comentarios_eclesiales,
-            'politica_datos_chk1': m.politica_datos_chk1,
-            'politica_datos_chk2': m.politica_datos_chk2,
-            'politica_datos_chk3': m.politica_datos_chk3,
-            'politica_datos_chk4': m.politica_datos_chk4,
-            'comentario_familiar': m.comentario_familiar,
-            'comentarios': t.comentarios,
-            'folio_reg_civil': m.folio_reg_civil,
-            'fecha_fallecido': m.fecha_fallecido,
-            'oficina_reg_civil': m.oficina_reg_civil,
-            'lugar_fallecimiento': m.lugar_fallecimiento,
-        }
-        html = render_to_string('reports/ficha_membresia.html', context)
-        return HttpResponse(html, content_type='text/html; charset=utf-8')
+        fecha_hoy = datetime.date.today()
+        fichas_html = [
+            render_to_string(
+                'reports/ficha_membresia_contenido.html',
+                _contexto_ficha_membresia(m, org=org, fecha_hoy=fecha_hoy),
+            )
+            for m in membresias
+        ]
+        return _html_response('reports/fichas_membresia.html', {
+            'fichas_html': fichas_html,
+        })
+
+
+class EquiposTrabajoReporteView(APIView):
+    module = 'reportes'
+    permission_classes = [IsAuthenticated]
+    anio_minimo = 1900
+    anio_maximo = 2100
+
+    def get(self, request):
+        codigos = list(dict.fromkeys(_multi(request.query_params, 'congregacion')))
+        if not codigos:
+            return Response(
+                {'detail': 'Debe indicar al menos un código de congregacion.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        texto_anio = (request.query_params.get('anio') or '').strip()
+        if not texto_anio:
+            return Response({'detail': 'Debe indicar el parámetro anio.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if (len(texto_anio) != 4 or not texto_anio.isascii()
+                or not texto_anio.isdigit()):
+            return self._error_anio()
+        anio = int(texto_anio)
+        if not self.anio_minimo <= anio <= self.anio_maximo:
+            return self._error_anio()
+
+        scope = user_scope(request.user)
+        permitidas = scope['congregaciones']
+        if permitidas is not None and any(c not in permitidas for c in codigos):
+            return Response(
+                {'detail': 'No tiene acceso a una o más congregaciones seleccionadas.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        congregaciones = list(
+            Congregacion.objects.filter(codigo__in=codigos).order_by('codigo', 'nombre'))
+        encontradas = {c.codigo for c in congregaciones}
+        faltantes = sorted(set(codigos) - encontradas)
+        if faltantes:
+            return Response(
+                {'detail': f"No existen las congregaciones: {', '.join(faltantes)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        inicio = datetime.date(anio, 1, 1)
+        fin = datetime.date(anio, 12, 31)
+        equipos = (
+            EquipoTrabajo.objects.filter(
+                deleted=False,
+                congregacion__in=congregaciones,
+            )
+            # Los registros anteriores a las vigencias pueden no tener fecha inicial.
+            .filter(Q(vigencia_desde__isnull=True) | Q(vigencia_desde__lte=fin))
+            .filter(Q(vigencia_hasta__isnull=True) | Q(vigencia_hasta__gte=inicio))
+            .select_related(
+                'area_trabajo', 'cargo', 'congregacion',
+                'responsable', 'responsable__tercero',
+            )
+            .order_by(
+                'congregacion__codigo',
+                'area_trabajo__codigo_area',
+                'cargo__codigo_cargo',
+                'responsable__tercero__apellido1',
+                'responsable__tercero__apellido2',
+                'responsable__tercero__nombre1',
+                'responsable__tercero__nombre2',
+                'responsable_id',
+                'id',
+            )
+        )
+
+        por_congregacion = {c.codigo: [] for c in congregaciones}
+        for equipo in equipos:
+            por_congregacion[equipo.congregacion_id].append(equipo)
+
+        secciones = []
+        for congregacion in congregaciones:
+            areas = [
+                {'area': area, 'equipos': list(integrantes)}
+                for area, integrantes in groupby(
+                    por_congregacion[congregacion.codigo],
+                    key=lambda equipo: equipo.area_trabajo,
+                )
+            ]
+            secciones.append({'congregacion': congregacion, 'areas': areas})
+
+        return _html_response('reports/equipos_trabajo.html', {
+            'titulo': f'Directivas de trabajo del Año {anio}',
+            'periodo': f'({inicio.isoformat()} — {fin.isoformat()})',
+            'secciones': secciones,
+        })
+
+    def _error_anio(self):
+        return Response(
+            {'detail': (f'El parámetro anio debe tener formato YYYY y estar entre '
+                        f'{self.anio_minimo} y {self.anio_maximo}.')},
+            status=status.HTTP_400_BAD_REQUEST,
+        )

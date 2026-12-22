@@ -10,7 +10,7 @@ import { usePerm } from '../../hooks/usePerm';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formato';
 import {
-  getEventosRango, createEvento, updateEvento, deleteEvento, moverEvento,
+  getEventosRango, createEvento, updateEvento, patchEvento, deleteEvento, moverEvento,
   getTiposEvento, duplicarEvento, recolorearEventos,
 } from '../../api/agenda';
 import { getAreasTrabajo } from '../../api/areasTrabajo';
@@ -74,7 +74,8 @@ const FORM_VACIO = {
 function REC_VACIO() {
   return {
     tipo: 'semanal', intervalo: 1, dias_semana: [], dia_mes: 15,
-    ordinales: [], dia_semana: 0, fin_tipo: 'ocurrencias', n: 12, hasta: '',
+    ordinales: [], dia_semana: 0, cada_n: 1, cada_unidad: 'dias',
+    fin_tipo: 'ocurrencias', n: 12, hasta: '',
   };
 }
 
@@ -84,7 +85,7 @@ const DIAS_SEMANA = [
 ];
 const ORDINALES = [
   { v: 1, l: '1º' }, { v: 2, l: '2º' }, { v: 3, l: '3º' },
-  { v: 4, l: '4º' }, { v: 5, l: 'Último' },
+  { v: 4, l: '4º' }, { v: 5, l: '5º' }, { v: 'ultimo', l: 'Último' },
 ];
 
 const hoyISO = () => iso(new Date());
@@ -125,8 +126,12 @@ export default function AgendaPage() {
   const [selectorArea, setSelectorArea] = useState(false);
   const [selectorCong, setSelectorCong] = useState(false);
   const [arrastrando, setArrastrando] = useState(null);
+  const [arrastreTactil, setArrastreTactil] = useState(null);
+  const gestoArrastre = useRef(null);
+  const suprimirClick = useRef(false);
   const [dup, setDup] = useState({ open: false, evento: null, mes: new Date(), sel: [] });
   const [colorPintar, setColorPintar] = useState('');
+  const [modoEdicion, setModoEdicion] = useState(false);
   const [repintar, setRepintar] = useState({ open: false, color: '', total: null, cargando: false, aplicando: false });
 
   // Catálogos
@@ -157,6 +162,19 @@ export default function AgendaPage() {
   }, [vista, fecha, filtroTipo, filtroArea, filtroCong, descripcionDebounced]);
 
   useEffect(() => { cargarEventos(); }, [cargarEventos]);
+
+  useEffect(() => {
+    if (modo !== 'listado' || !canEdit) setModoEdicion(false);
+  }, [modo, canEdit]);
+
+  const guardarEdicion = async (id, cambios) => {
+    const payload = { ...cambios };
+    if (payload.hora?.length === 5) payload.hora = `${payload.hora}:00`;
+    if (typeof payload.descripcion === 'string') payload.descripcion = payload.descripcion.trim();
+    const r = await patchEvento(id, payload);
+    setEventos(prev => prev.map(ev => ev.id === id ? r.data : ev));
+    return r.data;
+  };
 
   // Debounce del filtro por descripción (evita una consulta por tecla).
   useEffect(() => {
@@ -234,7 +252,6 @@ export default function AgendaPage() {
       toast.error('Complete fecha, hora, tipo, área, congregación y descripción.');
       return;
     }
-    setSaving(true);
     const payload = {
       fecha: form.fecha,
       hora: form.hora.length === 5 ? `${form.hora}:00` : form.hora,
@@ -255,6 +272,9 @@ export default function AgendaPage() {
       if (rec.tipo === 'nsemana' && !rec.ordinales.length) {
         toast.error('Seleccione al menos un ordinal (1º, 2º…).'); return;
       }
+      if (rec.tipo === 'cada' && !(rec.cada_n > 0)) {
+        toast.error('Indique un intervalo mayor que cero.'); return;
+      }
       if (rec.fin_tipo === 'ocurrencias' && !(rec.n > 0)) {
         toast.error('Indique cuántas ocurrencias generar.'); return;
       }
@@ -266,12 +286,14 @@ export default function AgendaPage() {
       if (rec.tipo === 'semanal') r.dias_semana = rec.dias_semana;
       if (rec.tipo === 'mensual') r.dia_mes = rec.dia_mes;
       if (rec.tipo === 'nsemana') { r.ordinales = rec.ordinales; r.dia_semana = rec.dia_semana; }
+      if (rec.tipo === 'cada') { r.cada_n = rec.cada_n; r.cada_unidad = rec.cada_unidad; }
       r.fin = { tipo: rec.fin_tipo };
       if (rec.fin_tipo === 'ocurrencias') r.fin.n = rec.n;
       else r.fin.hasta = rec.hasta;
       payload.recurrencia = r;
     }
 
+    setSaving(true);
     try {
       let r;
       if (editando) {
@@ -329,12 +351,8 @@ export default function AgendaPage() {
     }
   };
 
-  // ── Drag & drop (mover fecha) ───────────────────────────────────────────
-  const onDrop = async (e, fechaISO) => {
-    e.preventDefault();
-    const id = e.dataTransfer.getData('text/plain') || arrastrando;
-    setArrastrando(null);
-    if (!id) return;
+  // ── Drag & drop (mover fecha): HTML5 en mouse y Pointer Events en touch ──
+  const moverEventoAFecha = async (id, fechaISO) => {
     try {
       await moverEvento(id, { fecha: fechaISO });
       toast.success('Evento movido');
@@ -343,10 +361,74 @@ export default function AgendaPage() {
       toast.error(err.response?.data?.detail || 'No se pudo mover el evento');
     }
   };
+
+  const onDrop = async (e, fechaISO) => {
+    e.preventDefault();
+    const id = e.dataTransfer.getData('text/plain') || arrastrando;
+    setArrastrando(null);
+    if (id) await moverEventoAFecha(id, fechaISO);
+  };
   const onDragStart = (e, ev) => {
     e.dataTransfer.setData('text/plain', ev.id);
     e.dataTransfer.effectAllowed = 'move';
     setArrastrando(ev.id);
+  };
+
+  const onPointerDown = (e, ev) => {
+    if (!canMover || e.pointerType === 'mouse' || e.button !== 0) return;
+    gestoArrastre.current = {
+      evento: ev, pointerId: e.pointerId,
+      inicioX: e.clientX, inicioY: e.clientY, activo: false, destino: null,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onPointerMove = (e) => {
+    const gesto = gestoArrastre.current;
+    if (!gesto || gesto.pointerId !== e.pointerId) return;
+    const distancia = Math.hypot(e.clientX - gesto.inicioX, e.clientY - gesto.inicioY);
+    if (!gesto.activo && distancia < 10) return;
+    e.preventDefault();
+    const celda = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-fecha]');
+    const destino = celda?.dataset.fecha || null;
+    gestoArrastre.current = { ...gesto, activo: true, destino };
+    setArrastreTactil({
+      evento: gesto.evento, x: e.clientX, y: e.clientY, destino,
+    });
+  };
+
+  const limpiarArrastreTactil = (e) => {
+    if (e?.currentTarget.hasPointerCapture?.(gestoArrastre.current?.pointerId)) {
+      e.currentTarget.releasePointerCapture(gestoArrastre.current.pointerId);
+    }
+    gestoArrastre.current = null;
+    setArrastreTactil(null);
+  };
+
+  const onPointerUp = async (e) => {
+    const gesto = gestoArrastre.current;
+    if (!gesto || gesto.pointerId !== e.pointerId) return;
+    if (gesto.activo) {
+      e.preventDefault();
+      suprimirClick.current = true;
+      setTimeout(() => { suprimirClick.current = false; }, 500);
+      const destino = gesto.destino;
+      const evento = gesto.evento;
+      limpiarArrastreTactil(e);
+      if (destino && destino !== evento.fecha) {
+        await moverEventoAFecha(evento.id, destino);
+      }
+      return;
+    }
+    limpiarArrastreTactil(e);
+  };
+
+  const onPointerCancel = (e) => {
+    if (gestoArrastre.current?.activo) {
+      suprimirClick.current = true;
+      setTimeout(() => { suprimirClick.current = false; }, 500);
+    }
+    limpiarArrastreTactil(e);
   };
 
   const limpiarFiltros = () => {
@@ -419,10 +501,23 @@ export default function AgendaPage() {
     <div key={ev.id}
       draggable={canMover}
       onDragStart={(e) => onDragStart(e, ev)}
-      onClick={(e) => { e.stopPropagation(); abrirEditar(ev); }}
+      onPointerDown={(e) => onPointerDown(e, ev)}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (suprimirClick.current) {
+          suprimirClick.current = false;
+          return;
+        }
+        abrirEditar(ev);
+      }}
       title={`${fmtHora(ev.hora)} · ${ev.descripcion} · ${ev.area_nombre || nombreArea(ev.area)} · ${ev.congregacion_nombre || nombreCong(ev.congregacion)}`}
       className={`text-white small rounded px-1 mb-1 ${wrap ? '' : 'text-truncate'} ${extraCls}`}
-      style={{ background: colorDe(ev), cursor: 'pointer', maxWidth: '100%', lineHeight: 1.3,
+      style={{ background: colorDe(ev), cursor: canMover ? 'grab' : 'pointer', maxWidth: '100%', lineHeight: 1.3,
+               touchAction: canMover ? 'none' : 'auto',
+               opacity: arrastreTactil?.evento.id === ev.id ? 0.45 : 1,
                ...(wrap ? { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } : {}) }}>
       <i className={`bi ${ev.tipo_evento_icono || iconoTipo(ev.tipo_evento)} me-1`}></i>
       <span className="fw-semibold">{fmtHora(ev.hora)}</span> {ev.descripcion}
@@ -437,10 +532,12 @@ export default function AgendaPage() {
     return (
       <div
         key={key}
+        data-fecha={key}
         onDragOver={(e) => canMover && e.preventDefault()}
         onDrop={(e) => canMover && onDrop(e, key)}
         onClick={() => { setFecha(d); setVista('dia'); }}
-        className={`border p-1 position-relative ${fuera ? 'bg-light text-muted' : ''}`}
+        className={`border p-1 position-relative ${fuera ? 'bg-light text-muted' : ''}
+          ${arrastreTactil?.destino === key ? 'border-success border-3' : ''}`}
         style={{ minHeight: 92, minWidth: 0, cursor: 'pointer', flex: '1 0 14.28%' }}>
         <div className="d-flex justify-content-between align-items-center">
           <span className={`fw-semibold small rounded-circle text-center ${esHoy ? 'bg-success text-white' : ''}`}
@@ -596,6 +693,17 @@ export default function AgendaPage() {
                   <SelectorColor value={colorPintar} onChange={abrirRepintar} />
                 </div>
               )}
+              {modo === 'listado' && (
+                <div className="form-check form-check-inline mb-0 ms-1"
+                  title={canEdit ? 'Editar directamente las filas visibles' : 'No tiene permiso para editar eventos'}>
+                  <input className="form-check-input" type="checkbox" id="modoEdicion"
+                    checked={modoEdicion} disabled={!canEdit}
+                    onChange={e => setModoEdicion(e.target.checked)} />
+                  <label className="form-check-label small fw-semibold" htmlFor="modoEdicion">
+                    Modo Edición
+                  </label>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -605,7 +713,10 @@ export default function AgendaPage() {
           {loading ? (
             <div className="card-body"><Spinner /></div>
           ) : modo === 'listado' ? (
-            <Listado eventos={eventos} onEditar={abrirEditar} canEdit={canEdit} canDel={canDel} eliminar={eliminar} colorDe={colorDe} />
+            <Listado eventos={eventos} onEditar={abrirEditar} canEdit={canEdit} canDel={canDel}
+              eliminar={eliminar} colorDe={colorDe} modoEdicion={modoEdicion}
+              tipos={tipos} areas={areas} congregaciones={congregaciones}
+              onGuardar={guardarEdicion} />
           ) : vista === 'anio' ? (
             <VistaAnio fecha={fecha} porDia={porDia} abrirNuevo={abrirNuevo} canAdd={canAdd}
               onEditar={abrirEditar}
@@ -619,7 +730,7 @@ export default function AgendaPage() {
             <VistaSemana fecha={fecha} porDia={porDia} chip={chip} abrirNuevo={abrirNuevo}
               canAdd={canAdd}
               onVerDia={(d) => { setFecha(d); setVista('dia'); }}
-              onDrop={onDrop} canMover={canMover} />
+              onDrop={onDrop} canMover={canMover} destinoArrastre={arrastreTactil?.destino} />
           ) : (
             <VistaDia fecha={fecha} eventos={porDia[iso(fecha)] || []}
               abrirNuevo={abrirNuevo} onEditar={abrirEditar} canAdd={canAdd}
@@ -742,6 +853,7 @@ export default function AgendaPage() {
                                 <option value="mensual">Mensual</option>
                                 <option value="anual">Anual</option>
                                 <option value="nsemana">Día de semana del mes</option>
+                                <option value="cada">Cada</option>
                               </select>
                             </div>
 
@@ -817,9 +929,34 @@ export default function AgendaPage() {
                                       );
                                     })}
                                   </div>
-                                  <div className="form-text">Ej: 2º y 4º martes, o Último miércoles.</div>
+                                  <div className="form-text">Ej: 2º y 4º martes, 5º viernes (solo cuando exista) o Último miércoles.</div>
                                 </div>
                               </>
+                            )}
+
+                            {form.recurrencia.tipo === 'cada' && (
+                              <div className="col-12">
+                                <label className="form-label small fw-semibold mb-1">Repetir cada</label>
+                                <div className="d-flex align-items-center gap-3 flex-wrap">
+                                  <input type="number" min="1" className="form-control form-control-sm"
+                                    style={{ width: 90 }} value={form.recurrencia.cada_n}
+                                    onChange={e => setForm(f => ({
+                                      ...f,
+                                      recurrencia: { ...f.recurrencia, cada_n: Number(e.target.value) },
+                                    }))} />
+                                  {[['dias', 'Días'], ['semanas', 'Semanas'], ['meses', 'Meses']].map(([v, l]) => (
+                                    <div className="form-check form-check-inline mb-0" key={v}>
+                                      <input className="form-check-input" type="radio" name="cadaUnidad"
+                                        id={`cada_${v}`} checked={form.recurrencia.cada_unidad === v}
+                                        onChange={() => setForm(f => ({
+                                          ...f,
+                                          recurrencia: { ...f.recurrencia, cada_unidad: v },
+                                        }))} />
+                                      <label className="form-check-label small" htmlFor={`cada_${v}`}>{l}</label>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
                             )}
 
                             <div className="col-12 border-top pt-2 mt-1">
@@ -947,6 +1084,18 @@ export default function AgendaPage() {
           </div>
         </div>
       )}
+
+      {arrastreTactil && (
+        <div className="position-fixed text-white small rounded px-2 py-1 shadow"
+          style={{
+            left: arrastreTactil.x + 12, top: arrastreTactil.y + 12,
+            zIndex: 2000, pointerEvents: 'none', maxWidth: 260,
+            background: colorDe(arrastreTactil.evento), opacity: 0.9,
+          }}>
+          <i className="bi bi-arrows-move me-1"></i>
+          {fmtHora(arrastreTactil.evento.hora)} {arrastreTactil.evento.descripcion}
+        </div>
+      )}
     </MainLayout>
   );
 }
@@ -997,33 +1146,266 @@ function SelectorColor({ value, onChange }) {
 
 // ── Subcomponentes de vista ────────────────────────────────────────────────
 
-function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe }) {
-  const ordenados = [...eventos].sort((a, b) =>
-    (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')));
-  if (!ordenados.length) {
+const CAMPOS_EDITABLES = [
+  'fecha', 'hora', 'tipo_evento', 'area', 'congregacion', 'descripcion', 'comentarios',
+];
+
+function mensajeErrorEvento(err) {
+  const data = err.response?.data;
+  if (typeof data === 'string') return data;
+  if (data?.detail) return data.detail;
+  const primero = data && Object.values(data)[0];
+  if (Array.isArray(primero)) return primero[0];
+  return primero || 'No se pudo guardar el evento';
+}
+
+function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
+  modoEdicion, tipos, areas, congregaciones, onGuardar }) {
+  const [orden, setOrden] = useState({ campo: 'fecha', direccion: 'asc' });
+  const [borradores, setBorradores] = useState({});
+  const [guardando, setGuardando] = useState(new Set());
+  const [errores, setErrores] = useState({});
+  const sucios = useRef({});
+
+  // Conserva cambios aún no guardados cuando otra fila termina de actualizarse.
+  useEffect(() => {
+    setBorradores(prev => Object.fromEntries(eventos.map(ev => {
+      const actual = prev[ev.id] || {};
+      const combinado = { ...ev };
+      (sucios.current[ev.id] || new Set()).forEach(campo => {
+        if (campo in actual) combinado[campo] = actual[campo];
+      });
+      return [ev.id, combinado];
+    })));
+  }, [eventos]);
+
+  const filas = useMemo(() => {
+    const valorOrden = (ev) => ({
+      fecha: `${ev.fecha || ''}${ev.hora || ''}`,
+      hora: ev.hora || '',
+      tipo: ev.tipo_evento_nombre || '',
+      area: ev.area_nombre || ev.area || '',
+      congregacion: ev.congregacion_nombre || ev.congregacion || '',
+      descripcion: ev.descripcion || '',
+      comentarios: ev.comentarios || '',
+    }[orden.campo]);
+    const signo = orden.direccion === 'asc' ? 1 : -1;
+    return eventos.map(ev => ({ ...ev, ...(borradores[ev.id] || {}) })).sort((a, b) => {
+      const resultado = String(valorOrden(a) ?? '').localeCompare(
+        String(valorOrden(b) ?? ''), 'es', { numeric: true, sensitivity: 'base' });
+      if (resultado) return signo * resultado;
+      return `${a.fecha}${a.hora}${a.id}`.localeCompare(`${b.fecha}${b.hora}${b.id}`);
+    });
+  }, [eventos, borradores, orden]);
+
+  const cambiarOrden = (campo) => setOrden(prev => ({
+    campo,
+    direccion: prev.campo === campo && prev.direccion === 'asc' ? 'desc' : 'asc',
+  }));
+
+  const encabezado = (campo, etiqueta) => (
+    <th className="text-nowrap">
+      <button type="button" onClick={() => cambiarOrden(campo)}
+        className="btn btn-link btn-sm text-white text-decoration-none fw-semibold p-0"
+        title={`Ordenar por ${etiqueta}`}>
+        {etiqueta}
+        <i className={`bi ms-1 ${orden.campo === campo
+          ? (orden.direccion === 'asc' ? 'bi-caret-up-fill' : 'bi-caret-down-fill')
+          : 'bi-arrow-down-up opacity-50'}`}></i>
+      </button>
+    </th>
+  );
+
+  const marcarGuardando = (ids, activo) => setGuardando(prev => {
+    const siguiente = new Set(prev);
+    ids.forEach(id => activo ? siguiente.add(id) : siguiente.delete(id));
+    return siguiente;
+  });
+
+  const cambiar = (id, campo, valor) => {
+    if (!sucios.current[id]) sucios.current[id] = new Set();
+    sucios.current[id].add(campo);
+    setBorradores(prev => ({
+      ...prev,
+      [id]: { ...(prev[id] || eventos.find(ev => ev.id === id)), [campo]: valor },
+    }));
+    setErrores(prev => ({ ...prev, [id]: '' }));
+  };
+
+  const guardarCelda = async (fila, campo) => {
+    const { id } = fila;
+    const valor = fila[campo] ?? '';
+    const original = eventos.find(ev => ev.id === id);
+    const valorOriginal = campo === 'hora' ? fmtHora(original?.hora) : (original?.[campo] ?? '');
+    if (String(valor) === String(valorOriginal)) {
+      sucios.current[id]?.delete(campo);
+      return;
+    }
+    if (campo !== 'comentarios' && !String(valor).trim()) {
+      const msg = 'Este campo es obligatorio.';
+      setErrores(prev => ({ ...prev, [id]: msg }));
+      toast.error(msg);
+      return;
+    }
+
+    marcarGuardando([id], true);
+    try {
+      const data = await onGuardar(id, { [campo]: valor });
+      setBorradores(prev => {
+        const actual = prev[id];
+        if (!actual || actual[campo] !== valor) return prev;
+        sucios.current[id]?.delete(campo);
+        return { ...prev, [id]: { ...actual, ...data } };
+      });
+      setErrores(prev => ({ ...prev, [id]: '' }));
+    } catch (err) {
+      const msg = mensajeErrorEvento(err);
+      setErrores(prev => ({ ...prev, [id]: msg }));
+      toast.error(msg);
+    } finally {
+      marcarGuardando([id], false);
+    }
+  };
+
+  const rellenarAbajo = async (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'd') return;
+    const campo = e.target.dataset.campo;
+    const id = e.target.closest('tr')?.dataset.id;
+    if (!CAMPOS_EDITABLES.includes(campo) || !id) return;
+    e.preventDefault();
+
+    const pos = filas.findIndex(ev => String(ev.id) === String(id));
+    if (pos < 0) return;
+    const valor = filas[pos][campo] ?? '';
+    const destino = filas.slice(pos + 1).filter(ev => String(ev[campo] ?? '') !== String(valor));
+    if (!destino.length) {
+      toast.info('No hay filas diferentes debajo para copiar');
+      return;
+    }
+
+    const ids = destino.map(ev => ev.id);
+    destino.forEach(ev => {
+      if (!sucios.current[ev.id]) sucios.current[ev.id] = new Set();
+      sucios.current[ev.id].add(campo);
+    });
+    setBorradores(prev => {
+      const siguiente = { ...prev };
+      destino.forEach(ev => {
+        siguiente[ev.id] = { ...(siguiente[ev.id] || ev), [campo]: valor };
+      });
+      return siguiente;
+    });
+
+    marcarGuardando(ids, true);
+    const resultados = await Promise.allSettled(destino.map(ev => onGuardar(ev.id, { [campo]: valor })));
+    const correctos = resultados.filter(r => r.status === 'fulfilled').length;
+    const nuevosErrores = {};
+    resultados.forEach((resultado, i) => {
+      nuevosErrores[destino[i].id] = resultado.status === 'fulfilled'
+        ? '' : mensajeErrorEvento(resultado.reason);
+    });
+    setBorradores(prev => {
+      const siguiente = { ...prev };
+      resultados.forEach((resultado, i) => {
+        if (resultado.status !== 'fulfilled') return;
+        const ev = destino[i];
+        if (siguiente[ev.id]?.[campo] === valor) {
+          sucios.current[ev.id]?.delete(campo);
+          siguiente[ev.id] = { ...siguiente[ev.id], ...resultado.value };
+        }
+      });
+      return siguiente;
+    });
+    setErrores(prev => ({ ...prev, ...nuevosErrores }));
+    marcarGuardando(ids, false);
+
+    const fallidos = resultados.length - correctos;
+    if (fallidos) toast.error(`Copiado: ${correctos} guardada(s), ${fallidos} con error`);
+    else toast.success(`Copiado y guardado en ${correctos} fila(s)`);
+  };
+
+  const propsEdicion = (fila, campo) => ({
+    'data-campo': campo,
+    disabled: guardando.has(fila.id),
+    onChange: e => cambiar(fila.id, campo, e.target.value),
+    onBlur: () => guardarCelda(fila, campo),
+    onKeyDown: e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.currentTarget.blur();
+      }
+    },
+  });
+
+  if (!filas.length) {
     return <div className="card-body"><EmptyState icon="bi-calendar2-x" title="Sin eventos"
       subtitle="No hay eventos en el rango seleccionado" /></div>;
   }
   return (
-    <div className="table-responsive">
-      <table className="table table-hover table-sm mb-0 align-middle">
+    <div className="table-responsive" onKeyDown={modoEdicion ? rellenarAbajo : undefined}>
+      {modoEdicion && (
+        <div className="small text-muted px-3 py-2 border-bottom">
+          <i className="bi bi-info-circle me-1"></i>
+          Los cambios se guardan al salir de la celda. <kbd>Ctrl</kbd>+<kbd>D</kbd> copia la columna
+          desde el foco hacia abajo en todas las filas visibles.
+        </div>
+      )}
+      <table className="table table-hover table-sm mb-0 align-middle"
+        style={modoEdicion ? { minWidth: 1180 } : undefined}>
         <thead className="table-dark">
           <tr>
-            <th>Fecha</th><th>Hora</th><th>Tipo</th><th>Área</th><th>Congregación</th>
-            <th>Descripción</th><th>Comentarios</th><th className="text-center">Acciones</th>
+            {encabezado('fecha', 'Fecha')}{encabezado('hora', 'Hora')}
+            {encabezado('tipo', 'Tipo')}{encabezado('area', 'Área')}
+            {encabezado('congregacion', 'Congregación')}
+            {encabezado('descripcion', 'Descripción')}{encabezado('comentarios', 'Comentarios')}
+            <th className="text-center">Acciones</th>
           </tr>
         </thead>
         <tbody>
-          {ordenados.map(ev => (
-            <tr key={ev.id}>
-              <td>{formatDate(ev.fecha)}</td>
-              <td className="font-monospace">{fmtHora(ev.hora)}</td>
-              <td><span className="badge" style={{ background: colorDe(ev), color: '#fff' }}>{ev.tipo_evento_nombre}</span></td>
-              <td>{ev.area_nombre || ev.area}</td>
-              <td>{ev.congregacion_nombre || ev.congregacion}</td>
-              <td className="fw-semibold">{ev.descripcion}</td>
-              <td className="small text-muted">{ev.comentarios || '—'}</td>
-              <td className="text-center">
+          {filas.map(ev => (
+            <tr key={ev.id} data-id={ev.id} className={errores[ev.id] ? 'table-danger' : ''}>
+              <td>{modoEdicion ? (
+                <input type="date" className="form-control form-control-sm" style={{ minWidth: 125 }}
+                  value={ev.fecha || ''} {...propsEdicion(ev, 'fecha')} />
+              ) : formatDate(ev.fecha)}</td>
+              <td className="font-monospace">{modoEdicion ? (
+                <input type="time" className="form-control form-control-sm" style={{ minWidth: 90 }}
+                  value={fmtHora(ev.hora)} {...propsEdicion(ev, 'hora')} />
+              ) : fmtHora(ev.hora)}</td>
+              <td>{modoEdicion ? (
+                <select className="form-select form-select-sm" style={{ minWidth: 130 }}
+                  value={ev.tipo_evento || ''} {...propsEdicion(ev, 'tipo_evento')}>
+                  <option value="">Seleccione...</option>
+                  {tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
+                </select>
+              ) : <span className="badge" style={{ background: colorDe(ev), color: '#fff' }}>{ev.tipo_evento_nombre}</span>}</td>
+              <td>{modoEdicion ? (
+                <select className="form-select form-select-sm" style={{ minWidth: 140 }}
+                  value={ev.area || ''} {...propsEdicion(ev, 'area')}>
+                  <option value="">Seleccione...</option>
+                  {areas.map(a => <option key={a.codigo_area} value={a.codigo_area}>{a.nombre_area}</option>)}
+                </select>
+              ) : (ev.area_nombre || ev.area)}</td>
+              <td>{modoEdicion ? (
+                <select className="form-select form-select-sm" style={{ minWidth: 150 }}
+                  value={ev.congregacion || ''} {...propsEdicion(ev, 'congregacion')}>
+                  <option value="">Seleccione...</option>
+                  {congregaciones.map(c => <option key={c.codigo} value={c.codigo}>{c.nombre}</option>)}
+                </select>
+              ) : (ev.congregacion_nombre || ev.congregacion)}</td>
+              <td className="fw-semibold">{modoEdicion ? (
+                <input className="form-control form-control-sm" maxLength={50} style={{ minWidth: 170 }}
+                  value={ev.descripcion || ''} {...propsEdicion(ev, 'descripcion')} />
+              ) : ev.descripcion}</td>
+              <td className="small text-muted">{modoEdicion ? (
+                <input className="form-control form-control-sm" style={{ minWidth: 180 }}
+                  value={ev.comentarios || ''} {...propsEdicion(ev, 'comentarios')} />
+              ) : (ev.comentarios || '—')}</td>
+              <td className="text-center text-nowrap">
+                {guardando.has(ev.id) && <span className="spinner-border spinner-border-sm text-success me-2"></span>}
+                {!guardando.has(ev.id) && errores[ev.id] && (
+                  <i className="bi bi-exclamation-circle text-danger me-2" title={errores[ev.id]}></i>
+                )}
                 <div className="btn-group btn-group-sm">
                   <button className="btn btn-outline-primary" disabled={!canEdit}
                     onClick={() => onEditar(ev)} title="Editar"><i className="bi bi-pencil"></i></button>
@@ -1131,7 +1513,7 @@ function VistaMes({ fecha, porDia, celdaDia, onVerSemana }) {
   );
 }
 
-function VistaSemana({ fecha, porDia, chip, abrirNuevo, canAdd, onVerDia, onDrop, canMover }) {
+function VistaSemana({ fecha, porDia, chip, abrirNuevo, canAdd, onVerDia, onDrop, canMover, destinoArrastre }) {
   const inicio = inicioSemana(fecha);
   const dias = Array.from({ length: 7 }, (_, i) => addDays(inicio, i));
   return (
@@ -1140,7 +1522,9 @@ function VistaSemana({ fecha, porDia, chip, abrirNuevo, canAdd, onVerDia, onDrop
         const evs = porDia[iso(d)] || [];
         const esHoy = mismoDia(d, new Date());
         return (
-          <div key={iso(d)} className="flex-fill border rounded m-1" style={{ minWidth: 120, minHeight: 300 }}
+          <div key={iso(d)} data-fecha={iso(d)}
+            className={`flex-fill border rounded m-1 ${destinoArrastre === iso(d) ? 'border-success border-3' : ''}`}
+            style={{ minWidth: 120, minHeight: 300 }}
             onDragOver={(e) => canMover && e.preventDefault()}
             onDrop={(e) => canMover && onDrop(e, iso(d))}>
             <div className="text-center border-bottom py-1" style={{ background: esHoy ? '#198754' : '#f8f9fa' }}>
@@ -1170,7 +1554,7 @@ function VistaSemana({ fecha, porDia, chip, abrirNuevo, canAdd, onVerDia, onDrop
 function VistaDia({ fecha, eventos, abrirNuevo, onEditar, canAdd, onDrop, canMover, colorDe }) {
   const esHoy = mismoDia(fecha, new Date());
   return (
-    <div className="p-3"
+    <div className="p-3" data-fecha={iso(fecha)}
       onDragOver={(e) => canMover && e.preventDefault()}
       onDrop={(e) => canMover && onDrop(e, iso(fecha))}>
       <div className="d-flex align-items-center justify-content-between mb-2">

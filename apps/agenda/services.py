@@ -8,8 +8,9 @@ es:
 - ``semanal``  : los días de semana indicados (``dias_semana``: 0=Lun..6=Dom).
 - ``mensual``  : el día del mes indicado (``dia_mes``).
 - ``anual``    : el mismo mes y día cada año.
-- ``nsemana``  : el n-ésimo día de semana del mes (``ordinales`` 1..5, donde 5 es
-  el "último"; ``dia_semana`` 0=Lun..6=Dom). Ej: "el 2º y 4º martes".
+- ``nsemana``  : el n-ésimo día de semana del mes (``ordinales`` 1..5 literales o
+  ``ultimo``; ``dia_semana`` 0=Lun..6=Dom). Ej: "el 2º y 4º martes".
+- ``cada``     : cada N días, semanas o meses (``cada_n`` y ``cada_unidad``).
 
 El fin de la serie se define con ``fin``: ``{tipo: 'ocurrencias', n: N}`` o
 ``{tipo: 'fecha', hasta: 'AAAA-MM-DD'}``. Si no se indica, se usa un número de
@@ -26,6 +27,7 @@ _DEFAULT_OCURRENCIAS = {
     'mensual': 12,
     'anual': 5,
     'nsemana': 12,
+    'cada': 30,
 }
 
 
@@ -53,18 +55,17 @@ def _dia_de_mes(y, m, dia):
 
 
 def _nesimo_dia_semana(y, m, dia_semana, n):
-    """n-ésimo ``dia_semana`` (0=Lun..6=Dom) del mes. n=5 significa 'último'."""
+    """n-ésimo ``dia_semana`` del mes, o ``None`` si no existe."""
     first = date(y, m, 1)
     offset = (dia_semana - first.weekday()) % 7
-    first_occ = first + timedelta(days=offset)
-    if n == 5:
-        d = first_occ
-        last = first_occ
-        while d.month == m:
-            last = d
-            d += timedelta(days=7)
-        return last
-    return first_occ + timedelta(days=7 * (n - 1))
+    d = first + timedelta(days=offset + 7 * (n - 1))
+    return d if d.month == m else None
+
+
+def _ultimo_dia_semana(y, m, dia_semana):
+    """Último ``dia_semana`` (0=Lun..6=Dom) del mes."""
+    last = date(y, m, calendar.monthrange(y, m)[1])
+    return last - timedelta(days=(last.weekday() - dia_semana) % 7)
 
 
 def _gen_diaria(inicio, spec, fin_tipo, fin_val):
@@ -149,8 +150,17 @@ def _gen_anual(inicio, spec, fin_tipo, fin_val):
 
 
 def _gen_nsemana(inicio, spec, fin_tipo, fin_val):
-    ordinales = [int(x) for x in (spec.get('ordinales') or []) if str(x).isdigit()]
-    ordinales = [o for o in ordinales if 1 <= o <= 5]
+    ordinales = set()
+    for valor in spec.get('ordinales') or []:
+        if isinstance(valor, str) and valor.strip().lower() == 'ultimo':
+            ordinales.add('ultimo')
+            continue
+        try:
+            ordinal = int(valor)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= ordinal <= 5:
+            ordinales.add(ordinal)
     if not ordinales:
         return []
     try:
@@ -168,12 +178,21 @@ def _gen_nsemana(inicio, spec, fin_tipo, fin_val):
             break
         if fin_tipo == 'ocurrencias' and len(fechas) >= fin_val:
             break
-        for o in ordinales:
-            d = _nesimo_dia_semana(y, m, dia_semana, o)
+
+        candidatos = set()
+        for ordinal in ordinales:
+            if ordinal == 'ultimo':
+                d = _ultimo_dia_semana(y, m, dia_semana)
+            else:
+                d = _nesimo_dia_semana(y, m, dia_semana, ordinal)
+            if d is not None:
+                candidatos.add(d)
+
+        for d in sorted(candidatos):
             if d <= inicio:
                 continue
             if fin_tipo == 'fecha' and d > fin_val:
-                continue
+                break
             fechas.append(d)
             if len(fechas) >= MAX_OCURRENCIAS:
                 break
@@ -182,6 +201,38 @@ def _gen_nsemana(inicio, spec, fin_tipo, fin_val):
         m += 1
         if m > 12:
             m, y = 1, y + 1
+    return fechas
+
+
+def _gen_cada(inicio, spec, fin_tipo, fin_val):
+    valor_n = spec.get('cada_n')
+    try:
+        n = int(valor_n)
+    except (TypeError, ValueError, OverflowError):
+        return []
+    unidad = spec.get('cada_unidad')
+    entero_invalido = not isinstance(valor_n, str) and valor_n != n
+    if (isinstance(valor_n, bool) or entero_invalido or n < 1
+            or unidad not in {'dias', 'semanas', 'meses'}):
+        return []
+
+    fechas = []
+    indice = 1
+    while len(fechas) < MAX_OCURRENCIAS:
+        if fin_tipo == 'ocurrencias' and len(fechas) >= fin_val:
+            break
+        if unidad == 'meses':
+            mes = inicio.month - 1 + n * indice
+            y = inicio.year + mes // 12
+            m = mes % 12 + 1
+            d = _dia_de_mes(y, m, inicio.day)
+        else:
+            dias = n * indice * (7 if unidad == 'semanas' else 1)
+            d = inicio + timedelta(days=dias)
+        if fin_tipo == 'fecha' and (fin_val is None or d > fin_val):
+            break
+        fechas.append(d)
+        indice += 1
     return fechas
 
 
@@ -204,4 +255,6 @@ def generar_fechas_recurrencia(fecha_inicio, spec):
         return _gen_anual(fecha_inicio, spec, fin_tipo, fin_val)
     if tipo == 'nsemana':
         return _gen_nsemana(fecha_inicio, spec, fin_tipo, fin_val)
+    if tipo == 'cada':
+        return _gen_cada(fecha_inicio, spec, fin_tipo, fin_val)
     return []

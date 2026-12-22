@@ -27,6 +27,7 @@ import AsientoConPlantilla from './pages/Asientos/AsientoConPlantilla';
 import CopiaSeguridadPage from './pages/Procesos/CopiaSeguridadPage';
 import ExportarDatosPage  from './pages/Procesos/ExportarDatosPage';
 import CorreccionDatosPage from './pages/Procesos/CorreccionDatosPage';
+import CierrePeriodoPage from './pages/Procesos/CierrePeriodoPage';
 import DatosGeneralesPage from './pages/Configuracion/DatosGeneralesPage';
 import ControlesPage from './pages/Configuracion/ControlesPage';
 import IdiomasPage      from './pages/Idiomas/IdiomasPage';
@@ -97,7 +98,7 @@ function AppRoutes() {
       <Route path="/importar"          element={<PrivateRoute><Navigate to="/importar/categorias_activos" replace /></PrivateRoute>} />
       <Route path="/importar/:modulo"  element={<PrivateRoute><ImportarPage /></PrivateRoute>} />
       <Route path="/procesos/bloquear-fecha"      element={<PrivateRoute><BloquearFechaPage /></PrivateRoute>} />
-      <Route path="/procesos/cierre-periodo"      element={<PrivateRoute><Navigate to="/dashboard" replace /></PrivateRoute>} />
+      <Route path="/procesos/cierre-periodo"      element={<PrivateRoute><CierrePeriodoPage /></PrivateRoute>} />
       <Route path="/procesos/generar-balance"     element={<PrivateRoute><Navigate to="/dashboard" replace /></PrivateRoute>} />
       <Route path="/procesos/generar-presupuesto" element={<PrivateRoute><GenerarPresupuestoPage /></PrivateRoute>} />
       <Route path="/procesos/control-presupuestal" element={<PrivateRoute><Navigate to="/informes/presupuesto-vs-real" replace /></PrivateRoute>} />
