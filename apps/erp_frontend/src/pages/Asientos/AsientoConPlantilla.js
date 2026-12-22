@@ -67,7 +67,7 @@ export default function AsientoConPlantilla() {
   const inputRef   = useRef(null);
   const listaRef   = useRef(null);
   const buscador   = useBuscador();        // ← hook F3
-  const { canAdd, canDel } = usePerm(window.location.pathname);
+  const { canAdd } = usePerm(window.location.pathname);
   const { data: prefs, guardar: guardarPrefs, estaListo: prefsListo } = usePreferencias();
 
   // Catálogos
@@ -86,6 +86,7 @@ export default function AsientoConPlantilla() {
 
   // Líneas
   const [lineas, setLineas] = useState([]);
+  const [filaActiva, setFilaActiva] = useState(null);
 
   // Flujo: seleccionar | wizard | formulario
   const [fase,             setFase]             = useState('seleccionar');
@@ -437,10 +438,16 @@ export default function AsientoConPlantilla() {
     setLineas(prev => prev.map((l, idx) => idx > fila ? { ...l, ...cambios } : l));
   };
 
-  const agregarLinea  = () => setLineas(p => [...p, {
-    cuenta:'',cuenta_desc:'',observacion:'',cedula:'',tercero_nombre:'',
-    centro_costo:'',vr_debitos:'',vr_creditos:'',
-  }]);
+  // Duplica el renglón con foco y lo inserta justo debajo.
+  const agregarLinea = () => {
+    setLineas(prev => {
+      if (!prev.length) return prev;
+      const idx = filaActiva !== null && filaActiva < prev.length ? filaActiva : prev.length - 1;
+      const arr = [...prev];
+      arr.splice(idx + 1, 0, { ...prev[idx] });
+      return arr;
+    });
+  };
   const eliminarLinea = i => { if(lineas.length>2) setLineas(p=>p.filter((_,j)=>j!==i)); };
 
   // ── Totales ───────────────────────────────────────────────────────────
@@ -1014,7 +1021,7 @@ export default function AsientoConPlantilla() {
                   <span className="text-muted small"><i className="bi bi-search me-1"></i>Buscar con el ícono</span>
                   <span className="text-muted small"><kbd>Ctrl</kbd>+<kbd>D</kbd> copiar hacia abajo</span>
                   <span className="text-muted small"><kbd>↑</kbd><kbd>↓</kbd> entre filas</span>
-                  <button className="btn btn-outline-success btn-sm" onClick={agregarLinea} disabled={!canAdd}>
+                  <button className="btn btn-outline-success btn-sm" onClick={agregarLinea}>
                     <i className="bi bi-plus-lg me-1"></i>Agregar línea
                   </button>
                 </div>
@@ -1038,7 +1045,8 @@ export default function AsientoConPlantilla() {
                     {lineas.map((l, i) => {
                       const isDig = v => v&&v.toString().toUpperCase()===DIGIT;
                       return (
-                        <tr key={i} className={isDig(l.vr_debitos)||isDig(l.vr_creditos)||isDig(l.cuenta)?'table-warning':''}>
+                        <tr key={i} onFocus={() => setFilaActiva(i)}
+                          className={isDig(l.vr_debitos)||isDig(l.vr_creditos)||isDig(l.cuenta)?'table-warning':''}>
 
                           {/* CUENTA + F3 */}
                           <td>
@@ -1178,7 +1186,7 @@ export default function AsientoConPlantilla() {
 
                           <td>
                             <button className="btn btn-sm btn-outline-danger"
-                              onClick={()=>eliminarLinea(i)} disabled={!canDel || lineas.length<=2}>
+                              onClick={()=>eliminarLinea(i)} disabled={lineas.length<=2}>
                               <i className="bi bi-trash"></i>
                             </button>
                           </td>

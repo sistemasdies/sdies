@@ -101,6 +101,10 @@ export default function CierrePeriodoPage() {
   const cuentasCierre = useMemo(
     () => opciones.cuentas.filter(c => c.codigo.startsWith('3105')),
     [opciones.cuentas]);
+  const tercerosCierre = useMemo(
+    () => [...opciones.terceros].sort((a, b) =>
+      (a.nombre_completo || '').localeCompare(b.nombre_completo || '', 'es', { sensitivity: 'base' })),
+    [opciones.terceros]);
   const lineas = propuesta?.registros || [];
   const diferencia = Number(propuesta?.totales?.diferencia || 0);
   const cuadra = Boolean(propuesta) && Math.abs(diferencia) < 0.005;
@@ -115,6 +119,10 @@ export default function CierrePeriodoPage() {
     ].filter(([campo]) => !String(params[campo] || '').trim());
     if (faltantes.length) {
       toast.error(`Complete: ${faltantes.map(([, etiqueta]) => etiqueta).join(', ')}`);
+      return false;
+    }
+    if (!opciones.terceros.some(t => t.cedula === params.tercero_cierre)) {
+      toast.error('Seleccione un tercero de cierre de la lista');
       return false;
     }
     return true;
@@ -255,13 +263,15 @@ export default function CierrePeriodoPage() {
               </div>
               <div className="col-md-4">
                 <label className="form-label small fw-semibold">Tercero de cierre</label>
-                <select className="form-select form-select-sm" value={params.tercero_cierre}
-                  onChange={e => cambiar('tercero_cierre', e.target.value)}>
-                  <option value="">Seleccione...</option>
-                  {opciones.terceros.map(t => (
-                    <option key={t.cedula} value={t.cedula}>{t.cedula} — {t.nombre_completo}</option>
+                <input className="form-control form-control-sm" list="terceros-cierre"
+                  value={params.tercero_cierre} autoComplete="off"
+                  placeholder="Escriba cédula o nombre para buscar..."
+                  onChange={e => cambiar('tercero_cierre', e.target.value)} />
+                <datalist id="terceros-cierre">
+                  {tercerosCierre.map(t => (
+                    <option key={t.cedula} value={t.cedula}>{t.nombre_completo}</option>
                   ))}
-                </select>
+                </datalist>
               </div>
               <div className="col-md-5">
                 <label className="form-label small fw-semibold">Observación para MoviCont</label>

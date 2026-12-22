@@ -536,6 +536,7 @@ export default function MembresiaPage() {
   const [tab,          setTab]          = useState('generales');
   const [soloLectura,  setSoloLectura]  = useState(false);
   const [maximizado,   setMaximizado]   = useState(false);
+  const [dragPos,      setDragPos]      = useState({ x: 0, y: 0 });
 
   useEffect(() => {
     if (!seccionesVisibles.some(s => s.key === tab)) setTab('generales');
@@ -726,6 +727,7 @@ export default function MembresiaPage() {
     setEditando(null);
     setSoloLectura(false);
     setMaximizado(false);
+    setDragPos({ x: 0, y: 0 });
     setForm({ ...FORM_VACIO, tercero: { ...TERCERO_VACIO } });
     setTab('generales');
     limpiarCedula();
@@ -737,6 +739,7 @@ export default function MembresiaPage() {
     setEditando(m);
     setSoloLectura(soloLecturaFlag);
     setMaximizado(false);
+    setDragPos({ x: 0, y: 0 });
     setForm({
       tercero: {
         cedula: m.tercero.cedula,
@@ -1210,10 +1213,19 @@ export default function MembresiaPage() {
       {/* Modal */}
       {modal && (
         <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.5)', zIndex: 1055 }}>
-          <Draggable handle=".modal-header" bounds="parent">
-            <div className="modal-dialog modal-xl modal-dialog-scrollable"
-              style={maximizado ? { maxWidth: '95vw', width: '95vw' } : {}}>
-            <div className="modal-content">
+          <Draggable
+            handle=".modal-header"
+            bounds="parent"
+            cancel="button, .btn, .btn-close, a, input, select, textarea, [role='button']"
+            disabled={maximizado}
+            position={maximizado ? { x: 0, y: 0 } : dragPos}
+            onStop={(_, data) => setDragPos({ x: data.x, y: data.y })}>
+            <div className={`modal-dialog modal-dialog-scrollable ${maximizado ? '' : 'modal-xl'}`}
+              style={maximizado
+                ? { maxWidth: '100vw', width: '100vw', height: '100dvh', maxHeight: '100dvh', margin: 0 }
+                : {}}>
+            <div className="modal-content"
+              style={maximizado ? { height: '100%', borderRadius: 0 } : {}}>
               <div className="modal-header bg-success text-white">
                 <h5 className="modal-title">
                   <i className="bi bi-person-badge me-2"></i>
@@ -1237,8 +1249,14 @@ export default function MembresiaPage() {
                     onClick={() => setModal(false)}></button>
                 </div>
               </div>
-              <form onSubmit={guardar}>
-                <div className="modal-body" style={{ maxHeight: '68vh', overflowY: 'auto' }}>
+              <form onSubmit={guardar}
+                style={maximizado
+                  ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
+                  : {}}>
+                <div className="modal-body"
+                  style={maximizado
+                    ? { flex: 1, minHeight: 0, maxHeight: 'none', overflowY: 'auto' }
+                    : { maxHeight: '68vh', overflowY: 'auto' }}>
                   {/* Foto del miembro (Cloudinary) */}
                   <div className="d-flex align-items-center gap-3 mb-3 p-2 border rounded bg-light">
                     <div className="flex-shrink-0">
