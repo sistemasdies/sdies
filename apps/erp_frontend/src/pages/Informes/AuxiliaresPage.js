@@ -32,7 +32,13 @@ const ORDEN_DEFECTO = [
 
 const money = (v) => {
   if (v === '' || v === null || v === undefined) return '';
-  return new Intl.NumberFormat('es-CO', { minimumFractionDigits: 2 }).format(parseFloat(v));
+  return new Intl.NumberFormat('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(parseFloat(v));
+};
+
+const promedio = (saldo, n) => {
+  const den = parseInt(n || 0, 10);
+  if (!den) return '0,00';
+  return money(parseFloat(saldo || 0) / den);
 };
 const celda = (v) => (parseFloat(v || 0) === 0 ? '' : money(v));
 const truncar = (s, n) => {
@@ -42,7 +48,7 @@ const truncar = (s, n) => {
 
 const FLT = {
   fecha_desde:'', fecha_hasta:'', cuenta:[], centro_costo:[], comprobante:[], tercero:[],
-  saldos_iniciales:'no', subtotales_cedula:'no', orden:ORDEN_DEFECTO,
+  observacion:'', saldos_iniciales:'no', subtotales_cedula:'no', orden:ORDEN_DEFECTO,
 };
 
 // Acepta también las preferencias antiguas (orden1..3 sin direcciones).
@@ -103,6 +109,7 @@ export default function AuxiliaresPage() {
         centro_costo:   guardados.centro_costo   ?? f.centro_costo,
         comprobante:    guardados.comprobante    ?? f.comprobante,
         tercero:        guardados.tercero        ?? f.tercero,
+        observacion:    guardados.observacion    ?? f.observacion,
         saldos_iniciales:  guardados.saldos_iniciales  ?? f.saldos_iniciales,
         subtotales_cedula: guardados.subtotales_cedula ?? f.subtotales_cedula,
         orden: normalizarOrden(guardados),
@@ -128,6 +135,7 @@ export default function AuxiliaresPage() {
       centro_costo:filtros.centro_costo.length? filtros.centro_costo.join(',') : undefined,
       comprobante: filtros.comprobante.length ? filtros.comprobante.join(',') : undefined,
       cedula:      filtros.tercero.length     ? filtros.tercero.join(',')     : undefined,
+      observacion: filtros.observacion?.trim() || undefined,
       saldos_iniciales: filtros.saldos_iniciales,
       subtotales_cedula: filtros.subtotales_cedula,
     };
@@ -215,6 +223,7 @@ export default function AuxiliaresPage() {
             subtotal_debitos: b.subtotales.subtotal_debitos,
             subtotal_creditos: b.subtotales.subtotal_creditos,
             subtotal_saldo: b.subtotales.subtotal_saldo,
+            registros: b.filas.length,
           });
         });
       } else {
@@ -231,6 +240,7 @@ export default function AuxiliaresPage() {
         tipo:'total', codigo:cuenta.codigo, descripcion:cuenta.descripcion,
         debitos:cuenta.subtotal_debitos, creditos:cuenta.subtotal_creditos,
         saldo:cuenta.subtotal_saldo,
+        registros: cuenta.filas.length,
       });
     });
     return items;
@@ -345,7 +355,11 @@ export default function AuxiliaresPage() {
             return (
               <tr key={i} id={'sub-' + i} className="table-warning fw-bold"
                 style={{ outline: resaltado === i ? '3px solid #0d6efd' : undefined, outlineOffset:'-2px' }}>
-                <td colSpan={8} className="small ps-4">Subtotal — Cuenta {it.codigo} ({it.descripcion_corta}) y Cedula {it.cedula || '—'}{it.nombre ? ` (${it.nombre})` : ''}</td>
+                <td colSpan={8} className="small ps-4">
+                  Subtotal — Cuenta {it.codigo} ({it.descripcion_corta}) y Cédula {it.cedula || '—'}{it.nombre ? ` (${it.nombre})` : ''}
+                  <span className="ms-3 fw-normal">Registros: <strong>{it.registros ?? 0}</strong></span>
+                  <span className="ms-3 fw-normal">Promedio: <strong>{promedio(it.subtotal_saldo, it.registros)}</strong></span>
+                </td>
                 <td className="small"></td>
                 <td className="text-end small">{celda(it.subtotal_debitos)}</td>
                 <td className="text-end small">{celda(it.subtotal_creditos)}</td>
@@ -356,7 +370,11 @@ export default function AuxiliaresPage() {
             return (
               <tr key={i} id={'sub-' + i} className="table-info fw-bold"
                 style={{ outline: resaltado === i ? '3px solid #0d6efd' : undefined, outlineOffset:'-2px' }}>
-                <td colSpan={8} className="small">Total cuenta {it.codigo} — {it.descripcion}</td>
+                <td colSpan={8} className="small">
+                  Total cuenta {it.codigo} — {it.descripcion}
+                  <span className="ms-3 fw-normal">Registros: <strong>{it.registros ?? 0}</strong></span>
+                  <span className="ms-3 fw-normal">Promedio: <strong>{promedio(it.saldo, it.registros)}</strong></span>
+                </td>
                 <td className="small"></td>
                 <td className="text-end small">{celda(it.debitos)}</td>
                 <td className="text-end small">{celda(it.creditos)}</td>
@@ -413,7 +431,7 @@ export default function AuxiliaresPage() {
       if (it.tipo === 'linea') return lineaHTML(it);
       if (it.tipo === 'subtotal') return `
         <tr class="subtotal">
-          <td colspan="8">Subtotal — Cuenta ${it.codigo} (${it.descripcion_corta}) y Código ${it.cedula || '—'}${it.nombre ? ` (${it.nombre})` : ''}</td>
+          <td colspan="8">Subtotal — Cuenta ${it.codigo} (${it.descripcion_corta}) y Cédula ${it.cedula || '—'}${it.nombre ? ` (${it.nombre})` : ''} &nbsp;&nbsp; Registros: ${it.registros ?? 0} &nbsp;&nbsp; Promedio: ${promedio(it.subtotal_saldo, it.registros)}</td>
           <td class="der"></td>
           <td class="der">${celda(it.subtotal_debitos)}</td>
           <td class="der">${celda(it.subtotal_creditos)}</td>
@@ -421,7 +439,7 @@ export default function AuxiliaresPage() {
         </tr>`;
       if (it.tipo === 'total') return `
         <tr class="total">
-          <td colspan="8">Total cuenta ${it.codigo} — ${it.descripcion}</td>
+          <td colspan="8">Total cuenta ${it.codigo} — ${it.descripcion} &nbsp;&nbsp; Registros: ${it.registros ?? 0} &nbsp;&nbsp; Promedio: ${promedio(it.saldo, it.registros)}</td>
           <td class="der"></td>
           <td class="der">${celda(it.debitos)}</td>
           <td class="der">${celda(it.creditos)}</td>
@@ -437,6 +455,7 @@ export default function AuxiliaresPage() {
     if (filtros.centro_costo.length) filtrosTxt.push(`Centros: ${filtros.centro_costo.join(', ')}`);
     if (filtros.comprobante.length)  filtrosTxt.push(`Comprobantes: ${filtros.comprobante.join(', ')}`);
     if (filtros.tercero.length)      filtrosTxt.push(`Códigos: ${filtros.tercero.join(', ')}`);
+    if (filtros.observacion?.trim()) filtrosTxt.push(`Observación: ${filtros.observacion.trim()}`);
     filtrosTxt.push(`Orden: ${filtros.orden.map(o =>
       `${ORDEN_CAMPOS.find(x => x.valor === o.campo)?.label || o.campo} ${o.dir === 'desc' ? '↓' : '↑'}`
     ).join(', ')}`);
@@ -538,16 +557,12 @@ export default function AuxiliaresPage() {
         <div className="card border-0 shadow-sm mb-3">
           <div className="card-body py-2">
             <div className="d-flex align-items-end gap-1 flex-wrap flex-xl-nowrap">
-              <div style={{ width:120, flex:'0 0 120px' }}>
-                <label className="form-label small mb-1 text-nowrap">Fecha desde</label>
+              <div className="d-flex flex-column gap-1" style={{ width:120, flex:'0 0 120px' }}>
                 <input type="date" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
-                  value={filtros.fecha_desde}
+                  value={filtros.fecha_desde} title="Fecha inicio"
                   onChange={e => setFiltros(f => ({ ...f, fecha_desde: e.target.value }))} />
-              </div>
-              <div style={{ width:120, flex:'0 0 120px' }}>
-                <label className="form-label small mb-1 text-nowrap">Fecha hasta</label>
                 <input type="date" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
-                  value={filtros.fecha_hasta}
+                  value={filtros.fecha_hasta} title="Fecha final"
                   onChange={e => setFiltros(f => ({ ...f, fecha_hasta: e.target.value }))} />
               </div>
               <div style={{ flex:'1 1 90px', minWidth:65, maxWidth:130 }}>
@@ -556,23 +571,30 @@ export default function AuxiliaresPage() {
                   menuMinWidth={140} getKey={c => c.codigo} getLabel={c => c.codigo}
                   onChange={v => setFiltros(f => ({ ...f, comprobante: v }))} />
               </div>
-              <div style={{ flex:'1 1 130px', minWidth:80, maxWidth:210 }}>
+              <div style={{ flex:'1 1 117px', minWidth:72, maxWidth:189 }}>
                 <label className="form-label small mb-1 text-nowrap">Cuenta</label>
                 <MultiSelect options={opciones.cuentas} value={filtros.cuenta}
-                  menuMinWidth={280} getKey={c => c.codigo} getLabel={c => `${c.codigo} — ${c.descripcion}`}
+                  menuMinWidth={280} getKey={c => c.codigo} getLabel={c => `${c.codigo} �?" ${c.descripcion}`}
                   onChange={v => setFiltros(f => ({ ...f, cuenta: v }))} />
               </div>
-              <div style={{ flex:'1 1 130px', minWidth:80, maxWidth:210 }}>
+              <div style={{ flex:'1 1 117px', minWidth:72, maxWidth:189 }}>
                 <label className="form-label small mb-1 text-nowrap" title="Centro de costo">Centro</label>
                 <MultiSelect options={opciones.centros} value={filtros.centro_costo}
-                  menuMinWidth={260} getKey={cc => cc.codigo} getLabel={cc => `${cc.codigo} — ${cc.descripcion}`}
+                  menuMinWidth={260} getKey={cc => cc.codigo} getLabel={cc => `${cc.codigo} �?" ${cc.descripcion}`}
                   onChange={v => setFiltros(f => ({ ...f, centro_costo: v }))} />
               </div>
-              <div style={{ flex:'1 1 150px', minWidth:90, maxWidth:230 }}>
+              <div style={{ flex:'1 1 135px', minWidth:81, maxWidth:207 }}>
                 <label className="form-label small mb-1 text-nowrap">Terceros</label>
                 <MultiSelect options={opciones.terceros} value={filtros.tercero}
-                  menuMinWidth={300} getKey={t => t.cedula} getLabel={t => `${t.cedula} — ${t.nombre_completo}`}
+                  menuMinWidth={300} getKey={t => t.cedula} getLabel={t => `${t.cedula} �?" ${t.nombre_completo}`}
                   onChange={v => setFiltros(f => ({ ...f, tercero: v }))} />
+              </div>
+              <div style={{ flex:'1 1 140px', minWidth:100, maxWidth:220 }}>
+                <label className="form-label small mb-1 text-nowrap">Observación</label>
+                <input type="text" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
+                  placeholder="Buscar en observación..." value={filtros.observacion}
+                  onChange={e => setFiltros(f => ({ ...f, observacion: e.target.value }))}
+                  onKeyDown={e => { if (e.key === 'Enter') buscar(); }} />
               </div>
               <div style={{ width:56, flex:'0 0 56px' }}>
                 <label className="form-label small mb-1 text-nowrap" title="Saldos iniciales">Saldos</label>
@@ -584,12 +606,12 @@ export default function AuxiliaresPage() {
                 <SiNo value={filtros.subtotales_cedula}
                   onChange={v => setFiltros(f => ({ ...f, subtotales_cedula: v }))} />
               </div>
-              <div className="d-flex gap-1 flex-nowrap" style={{ flex:'0 0 auto' }}>
-                <button className="btn btn-primary btn-sm px-2 text-nowrap" onClick={() => buscar()}>
-                  <i className="bi bi-search me-1"></i>Buscar
-                </button>
-                <button className="btn btn-outline-danger btn-sm px-2 text-nowrap" onClick={limpiar}>
+              <div className="d-flex flex-column justify-content-end" style={{ flex:'0 0 auto', alignSelf:'stretch', gap:3 }}>
+                <button className="btn btn-outline-danger btn-sm text-nowrap" style={{ padding: '2px 10px', fontSize: '0.72rem', lineHeight: 1.2 }} onClick={limpiar}>
                   <i className="bi bi-x-circle me-1"></i>Limpiar
+                </button>
+                <button className="btn btn-primary btn-sm text-nowrap" style={{ padding: '2px 10px', fontSize: '0.72rem', lineHeight: 1.2 }} onClick={() => buscar()}>
+                  <i className="bi bi-search me-1"></i>Buscar
                 </button>
               </div>
             </div>

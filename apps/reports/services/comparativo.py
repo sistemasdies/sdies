@@ -52,8 +52,8 @@ def _saldo(naturaleza, deb, cre):
     return deb - cre if naturaleza == 'D' else cre - deb
 
 
-def _rango_periodos(inicio, agrupacion):
-    """Las 12 claves de periodo, en orden: (año, mes) o (año,)."""
+def _rango_periodos(inicio, agrupacion, cantidad=12):
+    """Las N claves de periodo, en orden: (año, mes) o (año,)."""
     texto = (inicio or '').strip()
     if agrupacion == 'anio':
         try:
@@ -61,7 +61,7 @@ def _rango_periodos(inicio, agrupacion):
         except (ValueError, AttributeError, TypeError):
             raise PeriodoInvalido(
                 f"Año inválido: '{inicio}'. Use el formato YYYY.")
-        return [(anio + i,) for i in range(TOTAL_COLUMNAS)]
+        return [(anio + i,) for i in range(cantidad)]
     try:
         anio, mes = (int(x) for x in texto.split('-')[:2])
         if not 1 <= mes <= 12:
@@ -71,7 +71,7 @@ def _rango_periodos(inicio, agrupacion):
             f"Mes inválido: '{inicio}'. Use el formato YYYY-MM.")
     periodos = []
     a, m = anio, mes
-    for _ in range(TOTAL_COLUMNAS):
+    for _ in range(cantidad):
         periodos.append((a, m))
         m += 1
         if m > 12:
@@ -82,11 +82,12 @@ def _rango_periodos(inicio, agrupacion):
 def _limites(periodos, agrupacion):
     """Fechas extremas del rango y rótulos de cada columna."""
     primero, ultimo = periodos[0], periodos[-1]
+    n = len(periodos)
     if agrupacion == 'anio':
         a_ini, a_fin = primero[0], ultimo[0]
         return (datetime.date(a_ini, 1, 1), datetime.date(a_fin, 12, 31),
-                [str(p[0]) for p in periodos], [''] * TOTAL_COLUMNAS,
-                f'{a_ini:04d}', f'{a_fin:04d}', 'Total 12 años')
+                [str(p[0]) for p in periodos], [''] * n,
+                f'{a_ini:04d}', f'{a_fin:04d}', f'Total {n} años')
     a_ini, m_ini = primero
     a_fin, m_fin = ultimo
     return (datetime.date(a_ini, m_ini, 1),
@@ -94,7 +95,7 @@ def _limites(periodos, agrupacion):
             [MESES[p[1] - 1] for p in periodos],
             [str(p[0]) for p in periodos],
             f'{a_ini:04d}-{m_ini:02d}', f'{a_fin:04d}-{m_fin:02d}',
-            'Total 12 meses')
+            f'Total {n} meses')
 
 
 def _expandir_cuentas(cuentas):
@@ -108,11 +109,16 @@ def _expandir_cuentas(cuentas):
 def comparativo_meses(inicio, cuentas=(), centros=(), comprobantes=(), cedulas=(),
                       detalle_terceros=False, solo_cuentas=None,
                       solo_centros=None, solo_comprobantes=None,
-                      agrupacion='mes') -> dict:
-    """Acumulado de 12 periodos por cuenta, con el total de los 12 periodos."""
+                      agrupacion='mes', cantidad=12) -> dict:
+    """Acumulado de N periodos por cuenta, con el total de los N periodos."""
 
     agrupacion = 'anio' if agrupacion == 'anio' else 'mes'
-    periodos = _rango_periodos(inicio, agrupacion)
+    try:
+        cantidad = int(cantidad)
+    except (TypeError, ValueError):
+        cantidad = 12
+    cantidad = max(1, min(12, cantidad))
+    periodos = _rango_periodos(inicio, agrupacion, cantidad)
     indices = {p: i for i, p in enumerate(periodos)}
     (fecha_desde, fecha_hasta, etiquetas, subetiquetas,
      inicio_iso, fin_iso, etiqueta_total) = _limites(periodos, agrupacion)
@@ -148,7 +154,7 @@ def comparativo_meses(inicio, cuentas=(), centros=(), comprobantes=(), cedulas=(
         if i is None:
             continue
         movs.setdefault((r['cuenta__codigo'], r['cedula__cedula']),
-                        [(CERO, CERO)] * TOTAL_COLUMNAS)[i] = (r['deb'] or CERO, r['cre'] or CERO)
+                        [(CERO, CERO)] * cantidad)[i] = (r['deb'] or CERO, r['cre'] or CERO)
 
     descripciones = {c.codigo: c.descripcion for c in Cuenta.objects.filter(
         deleted=False, codigo__in={k[0] for k in movs})}
@@ -159,14 +165,14 @@ def comparativo_meses(inicio, cuentas=(), centros=(), comprobantes=(), cedulas=(
 
     # ── Renglones de cuenta (y sus terceros, si se piden) ────────────────
     filas = []
-    ingresos = [CERO] * TOTAL_COLUMNAS
-    gastos = [CERO] * TOTAL_COLUMNAS
-    otros = [CERO] * TOTAL_COLUMNAS
+    ingresos = [CERO] * cantidad
+    gastos = [CERO] * cantidad
+    otros = [CERO] * cantidad
     for codigo in sorted({k[0] for k in movs}):
         nat = _naturaleza(codigo)
         propios = {ced: movs[(codigo, ced)] for (c, ced) in movs if c == codigo}
 
-        valores = [CERO] * TOTAL_COLUMNAS
+        valores = [CERO] * cantidad
         for ced in sorted(propios, key=lambda x: (x is None, str(x))):
             for i, (deb, cre) in enumerate(propios[ced]):
                 valores[i] += _saldo(nat, deb, cre)
@@ -206,7 +212,7 @@ def comparativo_meses(inicio, cuentas=(), centros=(), comprobantes=(), cedulas=(
             destino[i] += v
 
     # Superávit / Déficit = Ingresos - Gastos (+ otras clases, si se filtraron).
-    superavit = [ingresos[i] - gastos[i] + otros[i] for i in range(TOTAL_COLUMNAS)]
+    superavit = [ingresos[i] - gastos[i] + otros[i] for i in range(cantidad)]
     # Ingresos primero, luego gastos y al final las demás clases.
     orden_clase = {'4': 0, '5': 1}
     filas.sort(key=lambda f: (orden_clase.get(f['clase'], 2), f['codigo']))

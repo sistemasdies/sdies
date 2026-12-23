@@ -2,13 +2,26 @@ from decimal import Decimal
 
 from django.db.models import Sum
 
-from apps.accounting.models import MoviCont
+from apps.accounting.models import Cuenta, MoviCont
 
 CAMPOS_ORDEN = {
     'cuenta', 'fecha', 'cedula', 'centro_costo', 'num_comprob',
     'cod_comprob', 'doc_ref', 'debito', 'credito',
 }
 CERO = Decimal('0')
+
+
+def _expandir_cuentas(cuentas):
+    """Códigos seleccionados más todos sus descendientes (jerarquía por prefijo)."""
+    if not cuentas:
+        return []
+    codigos = set()
+    for cod in cuentas:
+        codigos.update(
+            Cuenta.objects.filter(deleted=False, codigo__startswith=str(cod))
+            .values_list('codigo', flat=True)
+        )
+    return list(codigos)
 
 
 def _str(v):
@@ -33,7 +46,8 @@ def auxiliares(fecha_desde, fecha_hasta, cuentas=(), centros=(), comprobantes=()
                cedulas=(), orden1='fecha', orden2='cuenta', orden3='cedula',
                dir1='asc', dir2='asc', dir3='asc',
                saldos_iniciales=False, subtotales_cedula=False,
-               solo_cuentas=None, solo_centros=None, solo_comprobantes=None) -> dict:
+               solo_cuentas=None, solo_centros=None, solo_comprobantes=None,
+               observacion=None) -> dict:
     """Reporte de auxiliares (MoviCont) agrupado por cuenta.
 
     - Cada cuenta es un grupo; se muestra su descripción como subtítulo.
@@ -43,13 +57,16 @@ def auxiliares(fecha_desde, fecha_hasta, cuentas=(), centros=(), comprobantes=()
     - Orden dentro de cada grupo según 3 campos elegidos.
     - `solo_*`: códigos permitidos por el rol (None = sin restricción).
     """
+    alcance_cuentas = _expandir_cuentas(cuentas)
     qs = MoviCont.objects.filter(deleted=False)
-    if cuentas:      qs = qs.filter(cuenta__codigo__in=cuentas)
+    if alcance_cuentas:
+        qs = qs.filter(cuenta__codigo__in=alcance_cuentas)
     if centros:      qs = qs.filter(centro_costo__codigo__in=centros)
     if comprobantes: qs = qs.filter(cod_comprob__codigo__in=comprobantes)
     if cedulas:      qs = qs.filter(cedula__in=cedulas)
     if fecha_desde:  qs = qs.filter(fecha__gte=fecha_desde)
     if fecha_hasta:  qs = qs.filter(fecha__lte=fecha_hasta)
+    if observacion:  qs = qs.filter(observacion__icontains=observacion.strip())
     if solo_cuentas is not None:
         qs = qs.filter(cuenta__codigo__in=solo_cuentas)
     if solo_centros is not None:
@@ -64,10 +81,12 @@ def auxiliares(fecha_desde, fecha_hasta, cuentas=(), centros=(), comprobantes=()
     saldos_ini = {}
     if saldos_iniciales and fecha_desde:
         qs_ini = MoviCont.objects.filter(deleted=False, fecha__lt=fecha_desde)
-        if cuentas:      qs_ini = qs_ini.filter(cuenta__codigo__in=cuentas)
+        if alcance_cuentas:
+            qs_ini = qs_ini.filter(cuenta__codigo__in=alcance_cuentas)
         if centros:      qs_ini = qs_ini.filter(centro_costo__codigo__in=centros)
         if comprobantes: qs_ini = qs_ini.filter(cod_comprob__codigo__in=comprobantes)
         if cedulas:      qs_ini = qs_ini.filter(cedula__in=cedulas)
+        if observacion:  qs_ini = qs_ini.filter(observacion__icontains=observacion.strip())
         if solo_cuentas is not None:
             qs_ini = qs_ini.filter(cuenta__codigo__in=solo_cuentas)
         if solo_centros is not None:

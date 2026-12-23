@@ -132,6 +132,7 @@ class AuxiliaresView(APIView):
             saldos_iniciales=(p.get('saldos_iniciales', 'no') == 'si'),
             subtotales_cedula=(p.get('subtotales_cedula', 'no') == 'si'),
             solo_centros=scope['centros_costo'],
+            observacion=(p.get('observacion') or '').strip() or None,
         )
         return Response(data)
 
@@ -149,6 +150,11 @@ class ComparativoMesesView(APIView):
         if not inicio:
             inicio = f'{hoy.year:04d}' if agrupacion == 'anio' else f'{hoy.year:04d}-{hoy.month:02d}'
         try:
+            cantidad = int(p.get('cantidad') or 12)
+        except (TypeError, ValueError):
+            cantidad = 12
+        cantidad = max(1, min(12, cantidad))
+        try:
             data = comparativo_meses(
                 inicio=inicio,
                 cuentas=_multi(p, 'cuenta'),
@@ -158,6 +164,7 @@ class ComparativoMesesView(APIView):
                 detalle_terceros=(p.get('detalle_terceros', 'no') == 'si'),
                 solo_centros=scope['centros_costo'],
                 agrupacion=agrupacion,
+                cantidad=cantidad,
             )
         except PeriodoInvalido as e:
             return Response({'detail': str(e)}, status=400)
