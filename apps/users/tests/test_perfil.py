@@ -1,4 +1,6 @@
 """Tests de edición de datos propios (PATCH /api/users/me/)."""
+import datetime
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -46,3 +48,56 @@ class PerfilPropioTest(TestCase):
         r = self.client.get(URL)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data['login'], 'jperez')
+
+
+class PerfilFechaCierreTest(TestCase):
+    """Cada usuario solo puede adelantar su propia fecha de cierre."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.rol_sin_editar = Role.objects.create(NameRole='Lectura')
+        self.user = User.objects.create_user(
+            login='jperez', email='jperez@erp.local', password='Test2025*',
+            role=self.rol_sin_editar, fecha_cierre=datetime.date(2026, 1, 31))
+        self.otro = User.objects.create_user(
+            login='ana', email='ana@erp.local', password='Test2025*',
+            fecha_cierre=datetime.date(2026, 3, 31))
+        self.client.force_authenticate(self.user)
+
+    def test_adelanta_propia_fecha_sin_permisos_de_usuarios(self):
+        r = self.client.patch(URL, {'fecha_cierre': '2026-02-28'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.fecha_cierre, datetime.date(2026, 2, 28))
+        self.otro.refresh_from_db()
+        self.assertEqual(self.otro.fecha_cierre, datetime.date(2026, 3, 31))
+
+    def test_rechaza_fecha_igual_o_anterior(self):
+        for fecha in ('2026-01-31', '2026-01-30'):
+            r = self.client.patch(URL, {'fecha_cierre': fecha}, format='json')
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('fecha_cierre', r.data['detail'])
+            self.user.refresh_from_db()
+            self.assertEqual(self.user.fecha_cierre, datetime.date(2026, 1, 31))
+
+    def test_rechaza_quitar_la_fecha(self):
+        r = self.client.patch(URL, {'fecha_cierre': None}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('fecha_cierre', r.data['detail'])
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.fecha_cierre, datetime.date(2026, 1, 31))
+
+    def test_permite_primera_fecha_si_no_tenia(self):
+        self.user.fecha_cierre = None
+        self.user.save(update_fields=['fecha_cierre'])
+        r = self.client.patch(URL, {'fecha_cierre': '2026-01-01'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.fecha_cierre, datetime.date(2026, 1, 1))
+
+    def test_puede_guardar_otros_datos_sin_enviar_fecha_cierre(self):
+        r = self.client.patch(URL, {'NameUser': 'Juan Perez'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.NameUser, 'Juan Perez')
+        self.assertEqual(self.user.fecha_cierre, datetime.date(2026, 1, 31))

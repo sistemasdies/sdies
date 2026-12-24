@@ -46,6 +46,15 @@ const truncar = (s, n) => {
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
 
+// Si "fecha desde" es el día 1 de un mes, "fecha hasta" pasa al último día de ese mes.
+const ultimoDiaDelMes = (isoFecha) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoFecha || '');
+  if (!m || Number(m[3]) !== 1) return null;
+  const y = Number(m[1]), mes = Number(m[2]);
+  const ultimo = new Date(y, mes, 0).getDate();
+  return `${m[1]}-${m[2]}-${String(ultimo).padStart(2, '0')}`;
+};
+
 const FLT = {
   fecha_desde:'', fecha_hasta:'', cuenta:[], centro_costo:[], comprobante:[], tercero:[],
   observacion:'', saldos_iniciales:'no', subtotales_cedula:'no', orden:ORDEN_DEFECTO,
@@ -560,7 +569,11 @@ export default function AuxiliaresPage() {
               <div className="d-flex flex-column gap-1" style={{ width:120, flex:'0 0 120px' }}>
                 <input type="date" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
                   value={filtros.fecha_desde} title="Fecha inicio"
-                  onChange={e => setFiltros(f => ({ ...f, fecha_desde: e.target.value }))} />
+                  onChange={e => {
+                    const v = e.target.value;
+                    const hasta = ultimoDiaDelMes(v);
+                    setFiltros(f => ({ ...f, fecha_desde: v, ...(hasta ? { fecha_hasta: hasta } : {}) }));
+                  }} />
                 <input type="date" className="form-control form-control-sm" style={{ fontSize:'0.75rem' }}
                   value={filtros.fecha_hasta} title="Fecha final"
                   onChange={e => setFiltros(f => ({ ...f, fecha_hasta: e.target.value }))} />

@@ -22,6 +22,13 @@ const etiquetaDia = (fecha) => {
   return `En ${dias} días`;
 };
 
+const diaSiguiente = (fecha) => {
+  if (!fecha) return undefined;
+  const [y, m, d] = fecha.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+};
+
 export default function DashboardPage() {
   const { user, refrescar, marca, hasModulePermission } = useAuth();
   const [cumpleanos, setCumpleanos] = useState([]);
@@ -54,7 +61,7 @@ export default function DashboardPage() {
   const [guardandoPerfil, setGuardandoPerfil] = useState(false);
   const [perfil, setPerfil] = useState({
     NameUser: '', email: '', caja_user: '', centro_costo_user: '',
-    fecha_nacimiento: '', frase_verificacion: '',
+    fecha_nacimiento: '', frase_verificacion: '', fecha_cierre: '',
   });
 
   const abrirPerfil = () => {
@@ -62,6 +69,7 @@ export default function DashboardPage() {
       NameUser: user?.NameUser || '', email: user?.email || '',
       caja_user: user?.caja_user || '', centro_costo_user: user?.centro_costo_user || '',
       fecha_nacimiento: user?.fecha_nacimiento || '', frase_verificacion: user?.frase_verificacion || '',
+      fecha_cierre: user?.fecha_cierre || '',
     });
     setModalPerfil(true);
   };
@@ -70,17 +78,20 @@ export default function DashboardPage() {
     e.preventDefault();
     setGuardandoPerfil(true);
     try {
-      await updateMe({
+      const payload = {
         NameUser: perfil.NameUser.trim(), email: perfil.email.trim(),
         caja_user: perfil.caja_user.trim(), centro_costo_user: perfil.centro_costo_user.trim(),
         fecha_nacimiento: perfil.fecha_nacimiento || null, frase_verificacion: perfil.frase_verificacion.trim(),
-      });
+      };
+      if (perfil.fecha_cierre) payload.fecha_cierre = perfil.fecha_cierre;
+      await updateMe(payload);
       await refrescar();
       toast.success('Datos actualizados');
       setModalPerfil(false);
     } catch (err) {
       const d = err.response?.data?.detail || err.response?.data;
       if (d?.email) toast.error(`Email "${perfil.email}" ya está registrado`);
+      else if (d?.fecha_cierre) toast.error(Array.isArray(d.fecha_cierre) ? d.fecha_cierre[0] : d.fecha_cierre);
       else if (typeof d === 'string') toast.error(d);
       else toast.error('Error al guardar — verifique los datos');
     } finally { setGuardandoPerfil(false); }
@@ -99,7 +110,7 @@ export default function DashboardPage() {
 
   return (
     <MainLayout>
-      <TopBar title="Dashboard" LabelVersion="V. 1.29.2">
+      <TopBar title="Dashboard" LabelVersion="V. 1.29.3">
         <div className="d-flex align-items-center gap-2">
           <button type="button" className="btn btn-sm btn-outline-success"
             onClick={abrirPerfil} title="Mis datos">
@@ -131,7 +142,7 @@ export default function DashboardPage() {
       {/* Modal: editar mis datos */}
       {modalPerfil && (
         <div className="modal d-block" style={{ background:'rgba(0,0,0,0.5)' }}>
-          <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: 480 }}>
+          <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: 560 }}>
             <div className="modal-content shadow">
               <div className="modal-header bg-success text-white">
                 <h5 className="modal-title">
@@ -173,12 +184,20 @@ export default function DashboardPage() {
                         value={perfil.centro_costo_user} placeholder="C. costo"
                         onChange={e=>setPerfil({...perfil, centro_costo_user:e.target.value})}/>
                     </div>
-                    <div className="col-12">
+                    <div className="col-6">
                       <label className="form-label small fw-semibold">Fecha de nacimiento</label>
                       <input type="date" className="form-control"
                         value={perfil.fecha_nacimiento || ''}
                         onChange={e=>setPerfil({...perfil, fecha_nacimiento:e.target.value})}/>
                       <small className="text-muted">Se usa en la recuperación de contraseña</small>
+                    </div>
+                    <div className="col-6">
+                      <label className="form-label small fw-semibold">Fecha de cierre</label>
+                      <input type="date" className="form-control"
+                        min={diaSiguiente(user?.fecha_cierre)}
+                        value={perfil.fecha_cierre || ''}
+                        onChange={e=>setPerfil({...perfil, fecha_cierre:e.target.value})}/>
+                      <small className="text-muted">Solo posterior a la actual; no se puede atrasar ni quitar</small>
                     </div>
                     <div className="col-12">
                       <label className="form-label small fw-semibold">Frase de verificación</label>

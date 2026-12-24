@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
 import MainLayout from '../../components/layout/MainLayout';
 import TopBar from '../../components/layout/TopBar';
 import Spinner from '../../components/common/Spinner';
@@ -133,6 +133,42 @@ export default function AgendaPage() {
   const [colorPintar, setColorPintar] = useState('');
   const [modoEdicion, setModoEdicion] = useState(false);
   const [repintar, setRepintar] = useState({ open: false, color: '', total: null, cargando: false, aplicando: false });
+
+  // Vista Año: meses por fila (1 a 4, botón "dado") y tamaño del marco de los 12 meses
+  const [mesesPorFila, setMesesPorFila] = useState(() => {
+    const v = parseInt(localStorage.getItem('agenda_meses_por_fila'), 10);
+    return [1, 2, 3, 4].includes(v) ? v : 4;
+  });
+  const [tamanoAnio, setTamanoAnio] = useState(() => {
+    try {
+      const raw = localStorage.getItem('agenda_anio_frame_size');
+      if (raw) {
+        const o = JSON.parse(raw);
+        if (o && o.w > 0 && o.h > 0) return { w: o.w, h: o.h };
+      }
+    } catch (_) { /* ignora preferencia corrupta */ }
+    return null;
+  });
+  useEffect(() => {
+    localStorage.setItem('agenda_meses_por_fila', String(mesesPorFila));
+  }, [mesesPorFila]);
+  useEffect(() => {
+    if (tamanoAnio) localStorage.setItem('agenda_anio_frame_size', JSON.stringify(tamanoAnio));
+    else localStorage.removeItem('agenda_anio_frame_size');
+  }, [tamanoAnio]);
+
+  // Tooltip de eventos del día (hover en desktop, presión larga en tablet)
+  const [tipDia, setTipDia] = useState(null);
+  const tipHoverTimer = useRef(null);
+  const tipTouchRef = useRef(null);
+  useEffect(() => () => clearTimeout(tipHoverTimer.current), []);
+  useEffect(() => { setTipDia(null); }, [vista, modo, fecha]);
+  useEffect(() => {
+    if (!tipDia?.tactil) return;
+    const cerrar = () => setTipDia(null);
+    document.addEventListener('pointerdown', cerrar);
+    return () => document.removeEventListener('pointerdown', cerrar);
+  }, [tipDia?.tactil]);
 
   // Catálogos
   useEffect(() => {
@@ -497,8 +533,74 @@ export default function AgendaPage() {
     return ev.tipo_evento_color || colorTipo(ev.tipo_evento);
   };
 
+  // Handlers compartidos por las celdas de día (VistaAnio y VistaMes).
+  const cerrarTooltip = () => {
+    clearTimeout(tipHoverTimer.current);
+    setTipDia(null);
+  };
+  const eventosDiaTooltip = (key) => ({
+    onPointerEnter: (e) => {
+      if (e.pointerType === 'touch') return;
+      clearTimeout(tipHoverTimer.current);
+      tipHoverTimer.current = setTimeout(() => {
+        setTipDia({ fecha: key, x: e.clientX, y: e.clientY, tactil: false });
+      }, 180);
+    },
+    onPointerMove: (e) => {
+      if (e.pointerType === 'touch') {
+        const t = tipTouchRef.current;
+        if (!t || e.pointerId !== t.id) return;
+        if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > 10) {
+          clearTimeout(t.timer);
+          tipTouchRef.current = null;
+        }
+        return;
+      }
+      setTipDia(prev => prev && prev.fecha === key && !prev.tactil
+        ? { ...prev, x: e.clientX, y: e.clientY } : prev);
+    },
+    onPointerLeave: (e) => {
+      if (e.pointerType === 'touch') {
+        const t = tipTouchRef.current;
+        if (t && e.pointerId === t.id) { clearTimeout(t.timer); tipTouchRef.current = null; }
+        return;
+      }
+      clearTimeout(tipHoverTimer.current);
+      setTipDia(prev => prev && !prev.tactil ? null : prev);
+    },
+    onPointerDown: (e) => {
+      if (e.pointerType !== 'touch') return;
+      if (e.target.closest('[data-evento-chip], button')) return;
+      if (tipTouchRef.current) clearTimeout(tipTouchRef.current.timer);
+      const x = e.clientX, y = e.clientY;
+      const timer = setTimeout(() => {
+        tipTouchRef.current = null;
+        suprimirClick.current = true;
+        setTimeout(() => { suprimirClick.current = false; }, 1500);
+        if (navigator.vibrate) navigator.vibrate(15);
+        setTipDia({ fecha: key, x, y, tactil: true });
+      }, 700);
+      tipTouchRef.current = { id: e.pointerId, x, y, timer };
+    },
+    onPointerUp: (e) => {
+      const t = tipTouchRef.current;
+      if (t && e.pointerId === t.id) { clearTimeout(t.timer); tipTouchRef.current = null; }
+    },
+    onPointerCancel: (e) => {
+      const t = tipTouchRef.current;
+      if (t && e.pointerId === t.id) { clearTimeout(t.timer); tipTouchRef.current = null; }
+    },
+  });
+  const clickDia = (d, evUnico = null) => {
+    if (suprimirClick.current) { suprimirClick.current = false; return; }
+    if (evUnico) { abrirEditar(evUnico); return; }
+    setFecha(d);
+    setVista('dia');
+  };
+
   const chip = (ev, extraCls = '', wrap = false) => (
     <div key={ev.id}
+      data-evento-chip="1"
       draggable={canMover}
       onDragStart={(e) => onDragStart(e, ev)}
       onPointerDown={(e) => onPointerDown(e, ev)}
@@ -533,9 +635,10 @@ export default function AgendaPage() {
       <div
         key={key}
         data-fecha={key}
+        {...eventosDiaTooltip(key)}
         onDragOver={(e) => canMover && e.preventDefault()}
         onDrop={(e) => canMover && onDrop(e, key)}
-        onClick={() => { setFecha(d); setVista('dia'); }}
+        onClick={() => clickDia(d)}
         className={`border p-1 position-relative ${fuera ? 'bg-light text-muted' : ''}
           ${arrastreTactil?.destino === key ? 'border-success border-3' : ''}`}
         style={{ minHeight: 92, minWidth: 0, cursor: 'pointer', flex: '1 0 14.28%' }}>
@@ -609,7 +712,7 @@ export default function AgendaPage() {
                   <button className="btn btn-outline-secondary" onClick={siguiente}><i className="bi bi-chevron-right"></i></button>
                 </div>
               </div>
-              <div className="col-auto">
+              <div className="col-auto d-flex align-items-center gap-1">
                 <select className="form-select form-select-sm" style={{ width: 'auto' }} title="Escoger año"
                   value={fecha.getFullYear()}
                   onChange={e => setFecha(new Date(Number(e.target.value), fecha.getMonth(), 1))}>
@@ -617,6 +720,17 @@ export default function AgendaPage() {
                     <option key={a} value={a}>{a}</option>
                   ))}
                 </select>
+                {modo === 'calendario' && (
+                  <button type="button" className="btn btn-sm btn-outline-secondary"
+                    style={{ minWidth: 34, height: 31 }}
+                    title={`Meses por fila en el año: ${mesesPorFila} (clic para cambiar entre 1 y 4)`}
+                    onClick={() => {
+                      setMesesPorFila(n => (n % 4) + 1);
+                      if (vista !== 'anio') setVista('anio');
+                    }}>
+                    <i className={`bi bi-dice-${mesesPorFila}`}></i>
+                  </button>
+                )}
               </div>
               <div className="col"></div>
               <div className="col-auto d-flex gap-2 align-items-center flex-wrap">
@@ -718,11 +832,15 @@ export default function AgendaPage() {
               tipos={tipos} areas={areas} congregaciones={congregaciones}
               onGuardar={guardarEdicion} />
           ) : vista === 'anio' ? (
-            <VistaAnio fecha={fecha} porDia={porDia} abrirNuevo={abrirNuevo} canAdd={canAdd}
-              onEditar={abrirEditar}
-              colorDe={colorDe}
-              onVerDia={(d) => { setFecha(d); setVista('dia'); }}
-              onVerMes={(m) => { setFecha(new Date(fecha.getFullYear(), m, 1)); setVista('mes'); }} />
+            <MarcoAnio size={tamanoAnio} onChangeSize={setTamanoAnio}>
+              <VistaAnio fecha={fecha} porDia={porDia} abrirNuevo={abrirNuevo} canAdd={canAdd}
+                onEditar={abrirEditar}
+                colorDe={colorDe}
+                mesesPorFila={mesesPorFila}
+                eventosDiaTooltip={eventosDiaTooltip}
+                onClicDia={clickDia}
+                onVerMes={(m) => { setFecha(new Date(fecha.getFullYear(), m, 1)); setVista('mes'); }} />
+            </MarcoAnio>
           ) : vista === 'mes' ? (
             <VistaMes fecha={fecha} porDia={porDia} celdaDia={celdaDia}
               onVerSemana={(d) => { setFecha(d); setVista('semana'); }} />
@@ -1096,7 +1214,137 @@ export default function AgendaPage() {
           {fmtHora(arrastreTactil.evento.hora)} {arrastreTactil.evento.descripcion}
         </div>
       )}
+
+      <TooltipDia tip={tipDia} eventos={tipDia ? porDia[tipDia.fecha] || [] : []}
+        colorDe={colorDe} onCerrar={cerrarTooltip} onEditar={abrirEditar} />
     </MainLayout>
+  );
+}
+
+// ── Marco redimensionable de los 12 meses ───────────────────────────────────
+function MarcoAnio({ size, onChangeSize, children }) {
+  const frameRef = useRef(null);
+  const arrastre = useRef(null);
+
+  const iniciar = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = frameRef.current.getBoundingClientRect();
+    arrastre.current = { x: e.clientX, y: e.clientY, w: r.width, h: r.height };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const mover = (e) => {
+    const a = arrastre.current;
+    if (!a) return;
+    const maxW = Math.max(640, (frameRef.current?.parentElement?.clientWidth || window.innerWidth) + 500);
+    const maxH = Math.max(1400, window.innerHeight * 2);
+    const w = Math.min(Math.max(340, a.w + e.clientX - a.x), maxW);
+    const h = Math.min(Math.max(240, a.h + e.clientY - a.y), maxH);
+    onChangeSize({ w: Math.round(w), h: Math.round(h) });
+  };
+  const terminar = (e) => {
+    if (!arrastre.current) return;
+    arrastre.current = null;
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch (_) { /* ignore */ }
+  };
+
+  return (
+    <div style={{ overflow: 'auto', padding: 8 }}>
+      <div ref={frameRef}
+        style={{
+          position: 'relative', width: size ? size.w : '100%', height: size ? size.h : 'auto',
+          minWidth: 340, minHeight: 240,
+          border: '1px dashed #ced4da', borderRadius: 6, padding: 4,
+        }}>
+        {children}
+        <div
+          onPointerDown={iniciar}
+          onPointerMove={mover}
+          onPointerUp={terminar}
+          onPointerCancel={terminar}
+          onDoubleClick={() => onChangeSize(null)}
+          title="Arrastre para ampliar o cerrar los meses (doble clic para restablecer)"
+          style={{
+            position: 'absolute', right: 0, bottom: 0, width: 22, height: 22,
+            cursor: 'nwse-resize', touchAction: 'none', zIndex: 5,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            background: '#e9ecef', border: '1px solid #ced4da',
+            borderBottomRightRadius: 5, borderTopLeftRadius: 6,
+          }}>
+          <i className="bi bi-arrows-angle-expand" style={{ fontSize: 11, color: '#6c757d' }}></i>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Tooltip con la lista de eventos del día ──────────────────────────────────
+function TooltipDia({ tip, eventos, colorDe, onCerrar, onEditar }) {
+  const ref = useRef(null);
+  const [pos, setPos] = useState({ left: 0, top: 0 });
+
+  useLayoutEffect(() => {
+    if (!tip || !ref.current) return;
+    const r = ref.current.getBoundingClientRect();
+    const pad = 10;
+    let left = tip.x + 14;
+    let top = tip.y + 14;
+    if (left + r.width > window.innerWidth - pad) left = Math.max(pad, tip.x - r.width - 14);
+    if (top + r.height > window.innerHeight - pad) top = Math.max(pad, tip.y - r.height - 14);
+    setPos({ left, top });
+  }, [tip]);
+
+  if (!tip) return null;
+  const [y, m, d] = tip.fecha.split('-').map(Number);
+  const fechaObj = new Date(y, m - 1, d);
+  const diaNombre = DIAS[(fechaObj.getDay() + 6) % 7];
+  const tituloFecha = `${diaNombre} ${d} de ${MESES[m - 1]} de ${y}`;
+  const lista = eventos || [];
+
+  return (
+    <div ref={ref}
+      className="card shadow-lg border"
+      style={{
+        position: 'fixed', left: pos.left, top: pos.top, zIndex: 2050,
+        width: 'min(320px, calc(100vw - 20px))', maxHeight: '60vh', overflowY: 'auto',
+        pointerEvents: tip.tactil ? 'auto' : 'none',
+      }}
+      onPointerDown={tip.tactil ? (e) => e.stopPropagation() : undefined}>
+      <div className="card-header py-1 px-2 d-flex justify-content-between align-items-center bg-dark text-white">
+        <span className="small fw-semibold">{tituloFecha}</span>
+        {tip.tactil ? (
+          <button type="button" className="btn btn-sm p-0 text-white" onClick={onCerrar} title="Cerrar">
+            <i className="bi bi-x-lg"></i>
+          </button>
+        ) : <span className="badge text-bg-secondary">{lista.length} evento(s)</span>}
+      </div>
+      <div className="card-body p-2">
+        {!tip.tactil && <div className="small text-muted mb-1">{lista.length} evento(s)</div>}
+        {lista.length === 0 ? (
+          <div className="small text-muted text-center py-2">Sin eventos para este día</div>
+        ) : (
+          <div className="d-flex flex-column gap-1">
+            {lista.map(ev => (
+              <div key={ev.id} className="d-flex align-items-start gap-2 small"
+                style={{ cursor: 'pointer' }}
+                onClick={() => { onCerrar(); onEditar(ev); }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: colorDe(ev),
+                  flex: '0 0 auto', marginTop: 4 }} />
+                <div className="min-w-0 flex-fill">
+                  <span className="fw-semibold font-monospace">{fmtHora(ev.hora)}</span>{' '}
+                  <span>{ev.descripcion}</span>
+                  {(ev.area_nombre || ev.congregacion_nombre) && (
+                    <div className="text-muted" style={{ fontSize: 11 }}>
+                      {[ev.area_nombre, ev.congregacion_nombre].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1421,60 +1669,66 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
   );
 }
 
-function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd, onEditar, onVerDia, colorDe }) {
+function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd,
+  onClicDia, colorDe, mesesPorFila = 4, eventosDiaTooltip }) {
   const y = fecha.getFullYear();
+  const columnas = Math.max(1, Math.min(4, mesesPorFila));
+  const filas = Math.ceil(12 / columnas);
   return (
-    <div className="row g-3 p-3">
+    <div className="h-100 p-2" style={{
+      display: 'grid',
+      gridTemplateColumns: `repeat(${columnas}, minmax(0, 1fr))`,
+      gridTemplateRows: `repeat(${filas}, minmax(0, 1fr))`,
+      gap: 10,
+    }}>
       {Array.from({ length: 12 }, (_, m) => {
         const diasEnMes = new Date(y, m + 1, 0).getDate();
         const offset = (new Date(y, m, 1).getDay() + 6) % 7;
         return (
-          <div key={m} className="col-6 col-md-4 col-xl-3">
-            <div className="card h-100 border-0 shadow-sm">
-              <div className="d-flex align-items-center justify-content-between pe-2">
-                <button className="btn btn-link text-decoration-none fw-semibold text-dark"
-                  onClick={() => onVerMes(m)}>
-                  {MESES[m]}
-                  <i className="bi bi-zoom-in ms-1 small text-muted"></i>
+          <div key={m} className="card h-100 border shadow-sm d-flex flex-column" style={{ minHeight: 0 }}>
+            <div className="d-flex align-items-center justify-content-between pe-2">
+              <button className="btn btn-link text-decoration-none fw-semibold text-dark"
+                onClick={() => onVerMes(m)}>
+                {MESES[m]}
+                <i className="bi bi-zoom-in ms-1 small text-muted"></i>
+              </button>
+              {canAdd && (
+                <button type="button" className="btn btn-sm p-0 text-muted" title={`Agregar evento en ${MESES[m]}`}
+                  onClick={() => abrirNuevo(iso(new Date(y, m, 1)))}>
+                  <i className="bi bi-plus-lg"></i>
                 </button>
-                {canAdd && (
-                  <button type="button" className="btn btn-sm p-0 text-muted" title={`Agregar evento en ${MESES[m]}`}
-                    onClick={() => abrirNuevo(iso(new Date(y, m, 1)))}>
-                    <i className="bi bi-plus-lg"></i>
-                  </button>
-                )}
+              )}
+            </div>
+            <div className="px-2 pb-2 flex-fill d-flex flex-column justify-content-between" style={{ minHeight: 0 }}>
+              <div className="d-flex">
+                {DIAS.map(d => <div key={d} className="flex-fill text-center text-muted"
+                  style={{ fontSize: 9 }}>{d[0]}</div>)}
               </div>
-              <div className="px-2 pb-2">
-                <div className="d-flex">
-                  {DIAS.map(d => <div key={d} className="flex-fill text-center text-muted"
-                    style={{ fontSize: 9 }}>{d[0]}</div>)}
-                </div>
-                <div className="d-flex flex-wrap">
-                  {Array.from({ length: offset }, (_, i) => <div key={`o${i}`} style={{ width: '14.28%' }} />)}
-                  {Array.from({ length: diasEnMes }, (_, i) => {
-                    const d = new Date(y, m, i + 1);
-                    const evs = porDia[iso(d)] || [];
-                    const esHoy = mismoDia(d, new Date());
-                    return (
-                      <div key={iso(d)} className="text-center" style={{ width: '14.28%', cursor: 'pointer' }}
-                        title={`${d.getDate()} ${MESES_CORTOS[d.getMonth()]}${evs.length ? ` — ${evs.length} evento(s)` : ''}`}
-                        onClick={() => {
-                          if (evs.length === 1) onEditar(evs[0]);
-                          else onVerDia(d);
-                        }}>
-                        <span className={`small rounded-circle ${esHoy ? 'bg-success text-white' : ''}`}
-                          style={{ display: 'inline-block', width: 18, height: 18, lineHeight: '18px', fontSize: 10 }}>
-                          {d.getDate()}
-                        </span>
-                        <div className="d-flex justify-content-center gap-1" style={{ height: 6 }}>
-                          {evs.slice(0, 3).map(ev => (
-                            <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: colorDe(ev) }} />
-                          ))}
-                        </div>
+              <div className="d-flex flex-wrap flex-fill" style={{ alignContent: 'stretch' }}>
+                {Array.from({ length: offset }, (_, i) => <div key={`o${i}`} style={{ width: '14.28%' }} />)}
+                {Array.from({ length: diasEnMes }, (_, i) => {
+                  const d = new Date(y, m, i + 1);
+                  const key = iso(d);
+                  const evs = porDia[key] || [];
+                  const esHoy = mismoDia(d, new Date());
+                  return (
+                    <div key={key} className="text-center"
+                      {...(eventosDiaTooltip ? eventosDiaTooltip(key) : {})}
+                      style={{ width: '14.28%', cursor: 'pointer', display: 'flex',
+                        flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}
+                      onClick={() => onClicDia(d, evs.length === 1 ? evs[0] : null)}>
+                      <span className={`small rounded-circle ${esHoy ? 'bg-success text-white' : ''}`}
+                        style={{ display: 'inline-block', width: 18, height: 18, lineHeight: '18px', fontSize: 10 }}>
+                        {d.getDate()}
+                      </span>
+                      <div className="d-flex justify-content-center gap-1" style={{ height: 6 }}>
+                        {evs.slice(0, 3).map(ev => (
+                          <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: colorDe(ev) }} />
+                        ))}
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

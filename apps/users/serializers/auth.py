@@ -180,7 +180,18 @@ class ProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model  = User
         fields = ['NameUser', 'email', 'caja_user', 'centro_costo_user',
-                  'fecha_nacimiento', 'frase_verificacion']
+                  'fecha_nacimiento', 'frase_verificacion', 'fecha_cierre']
+
+    def validate_fecha_cierre(self, value):
+        """Cada usuario solo puede adelantar su propia fecha de cierre."""
+        if value is None:
+            raise serializers.ValidationError(
+                'No puede quitar su fecha de cierre desde Mis datos.')
+        actual = self.instance.fecha_cierre if self.instance else None
+        if actual and value <= actual:
+            raise serializers.ValidationError(
+                f'La nueva fecha debe ser posterior a la actual ({actual.isoformat()}).')
+        return value
 
 
 class ChangePasswordSerializer(serializers.Serializer):
