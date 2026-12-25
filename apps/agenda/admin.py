@@ -11,6 +11,6 @@ class TipoEventoAdmin(admin.ModelAdmin):
 
 @admin.register(Evento)
 class EventoAdmin(admin.ModelAdmin):
-    list_display = ['fecha', 'hora', 'tipo_evento', 'area', 'congregacion', 'descripcion']
-    list_filter = ['tipo_evento', 'area', 'congregacion']
+    list_display = ['fecha', 'hora', 'tipo_evento', 'area', 'congregacion', 'descripcion', 'SwBloqueado']
+    list_filter = ['tipo_evento', 'area', 'congregacion', 'SwBloqueado']
     search_fields = ['descripcion', 'comentarios']

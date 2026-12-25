@@ -30,6 +30,8 @@ body {
   background-color: var(--bs-table-hover-bg);
   color: var(--bs-table-hover-color);
 }
+/* Columna izquierda fija al desplazar horizontalmente (junto con thead.sticky-top) */
+.sticky-left { position: sticky; }
 .card { border-radius: 0.5rem; }
 .badge { font-weight: 500; }
 code { font-size: 0.82em; }

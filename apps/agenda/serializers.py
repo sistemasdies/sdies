@@ -1,6 +1,8 @@
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from apps.agenda.models import Evento, TipoEvento
+from apps.agenda.permissions import puede_cambiar_bloqueo, solo_toggle_bloqueo
 from apps.congregacion.models import Congregacion
 from apps.membresia.models import AreaTrabajo
 from apps.users.services.scopes import user_scope
@@ -54,7 +56,7 @@ class EventoSerializer(serializers.ModelSerializer):
             'tipo_evento', 'tipo_evento_nombre', 'tipo_evento_color', 'tipo_evento_icono',
             'area', 'area_nombre',
             'congregacion', 'congregacion_nombre', 'congregacion_color',
-            'descripcion', 'comentarios', 'color',
+            'descripcion', 'comentarios', 'color', 'SwBloqueado',
         ]
         read_only_fields = ['id']
 
@@ -68,6 +70,21 @@ class EventoSerializer(serializers.ModelSerializer):
         return (value or '').strip() or '#0d6efd'
 
     def validate(self, data):
+        request = self.context.get('request')
+        user = request.user if request else None
+
+        # Un evento bloqueado solo admite cambiar SwBloqueado (On/Off) por
+        # quien tiene permiso de edición o el rol Administrador.
+        if self.instance and self.instance.SwBloqueado:
+            if not puede_cambiar_bloqueo(user):
+                raise PermissionDenied('Este evento está bloqueado; no puede editarlo.')
+            if not solo_toggle_bloqueo(self.initial_data or {}):
+                raise PermissionDenied(
+                    'Este evento está bloqueado; desbloquéelo antes de editarlo.')
+
+        if self.instance is None and data.get('SwBloqueado') and not puede_cambiar_bloqueo(user):
+            raise PermissionDenied('No tiene permiso para crear eventos bloqueados.')
+
         fecha         = self._valor(data, 'fecha')
         hora          = self._valor(data, 'hora')
         tipo_evento   = self._valor(data, 'tipo_evento')
@@ -90,7 +107,6 @@ class EventoSerializer(serializers.ModelSerializer):
 
         # Escritura controlada por alcance de congregación. La lectura es global;
         # solo adicionar/editar/mover/borrar están restringidos por congregación.
-        request = self.context.get('request')
         if request and congregacion is not None:
             permitidas = user_scope(request.user)['congregaciones']
             if permitidas is not None and congregacion.codigo not in permitidas:

@@ -42,6 +42,7 @@ class Evento(BaseModel):
     comentarios = models.TextField('Comentarios', blank=True)
     color = models.CharField('Color', max_length=7, default='#0d6efd',
                              help_text='Color hexadecimal, ej. #0d6efd')
+    SwBloqueado = models.BooleanField('Bloqueado', default=False)
 
     class Meta:
         db_table = 'agenda_evento'

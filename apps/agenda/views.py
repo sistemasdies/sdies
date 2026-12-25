@@ -3,16 +3,19 @@ from django_filters.filters import BaseInFilter
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.agenda.models import Evento, TipoEvento
+from apps.agenda.permissions import puede_cambiar_bloqueo, solo_toggle_bloqueo
 from apps.agenda.serializers import EventoSerializer, TipoEventoSerializer
 from apps.agenda.services import generar_fechas_recurrencia
 from apps.audit.mixins import AuditMixin
 from apps.core.permissions import ModulePermission
 from apps.core.utils.pagination import StandardPagination
 from apps.core.views import HardDeleteMixin
+from apps.users.services.role_context import es_administrador
 from apps.users.services.scopes import user_scope
 
 
@@ -124,16 +127,31 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
         'destroy':         'agenda.borrar',
         'mover':           'agenda.cambiar_fecha',
         'duplicar':        'agenda.agregar',
+        'bloquear_masivo': 'agenda.editar',
     }
 
     def get_permissions(self):
         self.required_permission = self.PERMISOS_ACCION.get(self.action)
+        # El bloqueo (individual o masivo) lo pueden hacer edición de agenda y
+        # el rol Administrador, incluso si está asumiendo otro rol.
+        if self.action == 'bloquear_masivo' and puede_cambiar_bloqueo(self.request.user):
+            return [IsAuthenticated()]
+        if (self.action in ('update', 'partial_update')
+                and solo_toggle_bloqueo(getattr(self.request, 'data', None) or {})
+                and es_administrador(self.request.user)):
+            return [IsAuthenticated()]
         return [IsAuthenticated(), ModulePermission()]
 
     def _permite_congregacion(self, codigo):
         """¿El usuario puede escribir sobre eventos de esta congregación?"""
         permitidas = user_scope(self.request.user)['congregaciones']
         return permitidas is None or codigo in permitidas
+
+    @staticmethod
+    def _verificar_desbloqueado(evento):
+        if evento.SwBloqueado:
+            raise PermissionDenied(
+                'Este evento está bloqueado; desbloquéelo antes de modificarlo.')
 
     def _crear_ocurrencias(self, evento, recurrencia):
         """Crea los eventos repetidos (independientes) según el patrón."""
@@ -151,6 +169,7 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
                 descripcion=evento.descripcion,
                 comentarios=evento.comentarios,
                 color=evento.color,
+                SwBloqueado=evento.SwBloqueado,
                 created_by=self.request.user, updated_by=self.request.user,
             ) for f in fechas
         ])
@@ -210,10 +229,12 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
             return Response({'detail': 'Indique al menos un filtro para repintar.'},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        # Respetar el alcance de congregaciones editables del usuario.
+        # Respetar el alcance de congregaciones editables del usuario y no
+        # repintar eventos bloqueados.
         permitidas = user_scope(request.user)['congregaciones']
         if permitidas is not None:
             qs = qs.filter(congregacion_id__in=permitidas)
+        qs = qs.filter(SwBloqueado=False)
 
         if data.get('solo_contar'):
             return Response({'total': qs.count()})
@@ -224,6 +245,39 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
                             status=status.HTTP_400_BAD_REQUEST)
 
         actualizados = qs.update(color=color, updated_by=request.user, updated_at=timezone.now())
+        return Response({'actualizados': actualizados})
+
+    @action(detail=False, methods=['post'], url_path='bloquear-masivo')
+    def bloquear_masivo(self, request):
+        """Bloquea o desbloquea en grupo los eventos que cumplen los filtros.
+
+        Recibe los mismos filtros que ``recolorear`` y ``SwBloqueado``
+        (true/false). Con ``solo_contar=true`` devuelve el total sin modificar.
+        """
+        data = request.data or {}
+        qs = _aplicar_filtros(self.get_queryset(), data)
+
+        filtro_activo = any(_multi(data, k) for k in ('tipo_evento', 'area', 'congregacion')) \
+            or bool((data.get('descripcion') or '').strip())
+        if not filtro_activo:
+            return Response({'detail': 'Indique al menos un filtro para bloquear o desbloquear.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Respetar el alcance de congregaciones del usuario.
+        permitidas = user_scope(request.user)['congregaciones']
+        if permitidas is not None:
+            qs = qs.filter(congregacion_id__in=permitidas)
+
+        if data.get('solo_contar'):
+            return Response({'total': qs.count()})
+
+        if not isinstance(data.get('SwBloqueado'), bool):
+            return Response({'detail': 'Indique SwBloqueado (true o false).'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        actualizados = qs.update(
+            SwBloqueado=data['SwBloqueado'],
+            updated_by=request.user, updated_at=timezone.now())
         return Response({'actualizados': actualizados})
 
     @action(detail=True, methods=['post'], url_path='mover')
@@ -238,6 +292,7 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
             return Response(
                 {'detail': 'No tiene permiso para esta congregación.'},
                 status=status.HTTP_403_FORBIDDEN)
+        self._verificar_desbloqueado(evento)
 
         data = request.data or {}
         if not data.get('fecha'):
@@ -262,6 +317,7 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
             return Response(
                 {'detail': 'No tiene permiso para esta congregación.'},
                 status=status.HTTP_403_FORBIDDEN)
+        self._verificar_desbloqueado(evento)
 
         fechas = request.data.get('fechas')
         if not isinstance(fechas, list) or not fechas:
@@ -298,4 +354,5 @@ class EventoViewSet(AuditMixin, HardDeleteMixin, viewsets.ModelViewSet):
             return Response(
                 {'detail': 'No tiene permiso para esta congregación.'},
                 status=status.HTTP_403_FORBIDDEN)
+        self._verificar_desbloqueado(evento)
         return super().destroy(request, *args, **kwargs)

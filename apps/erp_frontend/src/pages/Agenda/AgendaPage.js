@@ -11,7 +11,7 @@ import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formato';
 import {
   getEventosRango, createEvento, updateEvento, patchEvento, deleteEvento, moverEvento,
-  getTiposEvento, duplicarEvento, recolorearEventos,
+  getTiposEvento, duplicarEvento, recolorearEventos, bloquearMasivoEventos,
 } from '../../api/agenda';
 import { getAreasTrabajo } from '../../api/areasTrabajo';
 import { getCongregaciones } from '../../api/congregaciones';
@@ -67,6 +67,7 @@ function rangoVista(vista, fecha) {
 const FORM_VACIO = {
   fecha: '', hora: '09:00', tipo_evento: '', area: '', congregacion: '',
   descripcion: '', comentarios: '', color: COLOR_DEFECTO,
+  SwBloqueado: false,
   repetir: false,
   recurrencia: REC_VACIO(),
 };
@@ -90,10 +91,24 @@ const ORDINALES = [
 
 const hoyISO = () => iso(new Date());
 
+// Tamaño mínimo seguro del marco de los 12 meses según columnas, texto y eventos.
+const minimoAnio = (columnas, mostrarTexto, fontSize, maxLineas) => {
+  const filas = Math.ceil(12 / columnas);
+  const altoDia = mostrarTexto ? 18 + maxLineas * Math.ceil(fontSize * 1.2) : 20;
+  const altoMes = 46 + 6 * altoDia + 8;   // cabecera + semana + hasta 6 filas de días
+  const anchoMes = 190;
+  return {
+    w: columnas * anchoMes + (columnas - 1) * 10 + 16,
+    h: filas * altoMes + (filas - 1) * 10 + 16,
+  };
+};
+
 export default function AgendaPage() {
   const { canEnter, canAdd, canEdit, canDel } = usePerm(window.location.pathname);
-  const { hasModulePermission } = useAuth();
+  const { hasModulePermission, user } = useAuth();
   const canMover = hasModulePermission('agenda', 'cambiar_fecha');
+  // On/Off del bloqueo: permiso de edición de agenda o rol Administrador.
+  const puedeBloquear = canEdit || !!user?.puede_asumir_roles;
 
   const [vista, setVista] = useState('mes');        // anio | mes | semana | dia
   const [modo, setModo] = useState('calendario');    // calendario | listado
@@ -133,6 +148,7 @@ export default function AgendaPage() {
   const [colorPintar, setColorPintar] = useState('');
   const [modoEdicion, setModoEdicion] = useState(false);
   const [repintar, setRepintar] = useState({ open: false, color: '', total: null, cargando: false, aplicando: false });
+  const [bloqMasivo, setBloqMasivo] = useState({ open: false, total: null, cargando: false, aplicando: false });
 
   // Vista Año: meses por fila (1 a 4, botón "dado") y tamaño del marco de los 12 meses
   const [mesesPorFila, setMesesPorFila] = useState(() => {
@@ -156,6 +172,28 @@ export default function AgendaPage() {
     if (tamanoAnio) localStorage.setItem('agenda_anio_frame_size', JSON.stringify(tamanoAnio));
     else localStorage.removeItem('agenda_anio_frame_size');
   }, [tamanoAnio]);
+
+  // Vista Año: mostrar textos de eventos (en vez de puntos) y tamaño de fuente
+  const [anioMostrarTexto, setAnioMostrarTexto] = useState(
+    () => localStorage.getItem('agenda_anio_mostrar_texto') === '1');
+  const [anioTamanoTexto, setAnioTamanoTexto] = useState(() => {
+    const v = parseInt(localStorage.getItem('agenda_anio_tamano_texto'), 10);
+    return Number.isFinite(v) ? Math.min(16, Math.max(6, v)) : 9;
+  });
+  useEffect(() => {
+    localStorage.setItem('agenda_anio_mostrar_texto', anioMostrarTexto ? '1' : '0');
+  }, [anioMostrarTexto]);
+  useEffect(() => {
+    localStorage.setItem('agenda_anio_tamano_texto', String(anioTamanoTexto));
+  }, [anioTamanoTexto]);
+
+  // Al cambiar columnas, mostrar/ocultar textos o el tamaño de fuente, se
+  // recalcula el marco (vuelve a auto) para que ningún mes quede deforme.
+  const configAnioInicial = useRef(true);
+  useEffect(() => {
+    if (configAnioInicial.current) { configAnioInicial.current = false; return; }
+    setTamanoAnio(null);
+  }, [mesesPorFila, anioMostrarTexto, anioTamanoTexto]);
 
   // Tooltip de eventos del día (hover en desktop, presión larga en tablet)
   const [tipDia, setTipDia] = useState(null);
@@ -230,6 +268,12 @@ export default function AgendaPage() {
     return m;
   }, [eventos]);
 
+  const minAnio = useMemo(() => {
+    const maxLineas = Math.max(0, ...Object.values(porDia).map(
+      arr => Math.min(3, arr.length) + (arr.length > 3 ? 1 : 0)));
+    return minimoAnio(mesesPorFila, anioMostrarTexto, anioTamanoTexto, maxLineas);
+  }, [porDia, mesesPorFila, anioMostrarTexto, anioTamanoTexto]);
+
   // ── Navegación ──────────────────────────────────────────────────────────
   const anterior = () => {
     if (vista === 'anio') setFecha(addYears(fecha, -1));
@@ -275,10 +319,21 @@ export default function AgendaPage() {
       descripcion: ev.descripcion || '',
       comentarios: ev.comentarios || '',
       color: ev.color || COLOR_DEFECTO,
+      SwBloqueado: !!ev.SwBloqueado,
       repetir: false,
       recurrencia: REC_VACIO(),
     });
     setModal(true);
+  };
+
+  const toggleBloqueo = async (ev) => {
+    try {
+      const r = await patchEvento(ev.id, { SwBloqueado: !ev.SwBloqueado });
+      setEventos(prev => prev.map(x => x.id === ev.id ? r.data : x));
+      toast.success(r.data?.SwBloqueado ? 'Evento bloqueado' : 'Evento desbloqueado');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'No se pudo cambiar el bloqueo');
+    }
   };
 
   const guardar = async (e) => {
@@ -288,19 +343,23 @@ export default function AgendaPage() {
       toast.error('Complete fecha, hora, tipo, área, congregación y descripción.');
       return;
     }
-    const payload = {
-      fecha: form.fecha,
-      hora: form.hora.length === 5 ? `${form.hora}:00` : form.hora,
-      tipo_evento: form.tipo_evento,
-      area: form.area,
-      congregacion: form.congregacion,
-      descripcion: form.descripcion.trim(),
-      comentarios: form.comentarios,
-      color: form.color || COLOR_DEFECTO,
-    };
+    // Un evento bloqueado solo admite cambiar el estado de bloqueo (On/Off).
+    const payload = editando?.SwBloqueado
+      ? { SwBloqueado: !!form.SwBloqueado }
+      : {
+          fecha: form.fecha,
+          hora: form.hora.length === 5 ? `${form.hora}:00` : form.hora,
+          tipo_evento: form.tipo_evento,
+          area: form.area,
+          congregacion: form.congregacion,
+          descripcion: form.descripcion.trim(),
+          comentarios: form.comentarios,
+          color: form.color || COLOR_DEFECTO,
+          SwBloqueado: !!form.SwBloqueado,
+        };
 
     // Recurrencia
-    if (form.repetir) {
+    if (form.repetir && !editando?.SwBloqueado) {
       const rec = form.recurrencia;
       if (rec.tipo === 'semanal' && !rec.dias_semana.length) {
         toast.error('Seleccione al menos un día de la semana.'); return;
@@ -338,8 +397,9 @@ export default function AgendaPage() {
         r = await createEvento(payload);
       }
       const n = r.data?.recurrencia_creadas;
-      toast.success(n
-        ? `Evento ${editando ? 'actualizado' : 'creado'} · ${n} repetición(es) generada(s)`
+      const desbloqueado = editando?.SwBloqueado && !form.SwBloqueado;
+      toast.success(desbloqueado ? 'Evento desbloqueado'
+        : n ? `Evento ${editando ? 'actualizado' : 'creado'} · ${n} repetición(es) generada(s)`
         : `Evento ${editando ? 'actualizado' : 'creado'}`);
       setModal(false);
       cargarEventos();
@@ -402,16 +462,22 @@ export default function AgendaPage() {
     e.preventDefault();
     const id = e.dataTransfer.getData('text/plain') || arrastrando;
     setArrastrando(null);
-    if (id) await moverEventoAFecha(id, fechaISO);
+    if (!id) return;
+    if (eventos.find(ev => String(ev.id) === String(id))?.SwBloqueado) {
+      toast.error('El evento está bloqueado; no se puede mover.');
+      return;
+    }
+    await moverEventoAFecha(id, fechaISO);
   };
   const onDragStart = (e, ev) => {
+    if (ev.SwBloqueado) { e.preventDefault(); return; }
     e.dataTransfer.setData('text/plain', ev.id);
     e.dataTransfer.effectAllowed = 'move';
     setArrastrando(ev.id);
   };
 
   const onPointerDown = (e, ev) => {
-    if (!canMover || e.pointerType === 'mouse' || e.button !== 0) return;
+    if (!canMover || ev.SwBloqueado || e.pointerType === 'mouse' || e.button !== 0) return;
     gestoArrastre.current = {
       evento: ev, pointerId: e.pointerId,
       inicioX: e.clientX, inicioY: e.clientY, activo: false, destino: null,
@@ -467,6 +533,9 @@ export default function AgendaPage() {
     limpiarArrastreTactil(e);
   };
 
+  const bloqueado = !!editando?.SwBloqueado;
+  const deshabilitarCampos = !!editando && (bloqueado || !canEdit);
+
   const limpiarFiltros = () => {
     setFiltroTipo([]); setFiltroArea([]); setFiltroCong([]); setFiltroDescripcion('');
   };
@@ -512,6 +581,35 @@ export default function AgendaPage() {
   const cancelarRepintar = () => {
     setColorPintar('');
     setRepintar({ open: false, color: '', total: null, cargando: false, aplicando: false });
+  };
+
+  // ── Bloqueo / desbloqueo masivo según filtros ─────────────────────────────
+  const abrirBloqueoMasivo = () => {
+    if (!hayFiltros) {
+      toast.error('Seleccione al menos un filtro (tipo, área, congregación o descripción).');
+      return;
+    }
+    setBloqMasivo({ open: true, total: null, cargando: true, aplicando: false });
+    bloquearMasivoEventos({ ...filtrosRepintar(), solo_contar: true })
+      .then(r => setBloqMasivo(m => ({ ...m, total: r.data?.total ?? 0, cargando: false })))
+      .catch(err => {
+        setBloqMasivo({ open: false, total: null, cargando: false, aplicando: false });
+        toast.error(err.response?.data?.detail || 'No se pudo calcular el total de eventos');
+      });
+  };
+
+  const aplicarBloqueoMasivo = (valor) => {
+    setBloqMasivo(m => ({ ...m, aplicando: true }));
+    bloquearMasivoEventos({ ...filtrosRepintar(), SwBloqueado: valor })
+      .then(r => {
+        toast.success(`${r.data?.actualizados ?? 0} evento(s) ${valor ? 'bloqueado(s)' : 'desbloqueado(s)'}`);
+        setBloqMasivo({ open: false, total: null, cargando: false, aplicando: false });
+        cargarEventos();
+      })
+      .catch(err => {
+        setBloqMasivo(m => ({ ...m, aplicando: false }));
+        toast.error(err.response?.data?.detail || 'No se pudo aplicar el bloqueo masivo');
+      });
   };
 
   const recargarTipos = () => {
@@ -598,33 +696,39 @@ export default function AgendaPage() {
     setVista('dia');
   };
 
-  const chip = (ev, extraCls = '', wrap = false) => (
-    <div key={ev.id}
-      data-evento-chip="1"
-      draggable={canMover}
-      onDragStart={(e) => onDragStart(e, ev)}
-      onPointerDown={(e) => onPointerDown(e, ev)}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerCancel}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (suprimirClick.current) {
-          suprimirClick.current = false;
-          return;
-        }
-        abrirEditar(ev);
-      }}
-      title={`${fmtHora(ev.hora)} · ${ev.descripcion} · ${ev.area_nombre || nombreArea(ev.area)} · ${ev.congregacion_nombre || nombreCong(ev.congregacion)}`}
-      className={`text-white small rounded px-1 mb-1 ${wrap ? '' : 'text-truncate'} ${extraCls}`}
-      style={{ background: colorDe(ev), cursor: canMover ? 'grab' : 'pointer', maxWidth: '100%', lineHeight: 1.3,
-               touchAction: canMover ? 'none' : 'auto',
-               opacity: arrastreTactil?.evento.id === ev.id ? 0.45 : 1,
-               ...(wrap ? { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } : {}) }}>
-      <i className={`bi ${ev.tipo_evento_icono || iconoTipo(ev.tipo_evento)} me-1`}></i>
-      <span className="fw-semibold">{fmtHora(ev.hora)}</span> {ev.descripcion}
-    </div>
-  );
+  const chip = (ev, extraCls = '', wrap = false) => {
+    const bloqueado = !!ev.SwBloqueado;
+    const movible = canMover && !bloqueado;
+    return (
+      <div key={ev.id}
+        data-evento-chip="1"
+        draggable={movible}
+        onDragStart={(e) => onDragStart(e, ev)}
+        onPointerDown={(e) => onPointerDown(e, ev)}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (suprimirClick.current) {
+            suprimirClick.current = false;
+            return;
+          }
+          abrirEditar(ev);
+        }}
+        title={`${fmtHora(ev.hora)} · ${ev.descripcion} · ${ev.area_nombre || nombreArea(ev.area)} · ${ev.congregacion_nombre || nombreCong(ev.congregacion)}${bloqueado ? ' · BLOQUEADO' : ''}`}
+        className={`text-white small rounded px-1 mb-1 ${wrap ? '' : 'text-truncate'} ${extraCls}`}
+        style={{ background: colorDe(ev), cursor: bloqueado ? 'not-allowed' : (movible ? 'grab' : 'pointer'),
+                 maxWidth: '100%', lineHeight: 1.3,
+                 touchAction: movible ? 'none' : 'auto',
+                 opacity: arrastreTactil?.evento.id === ev.id ? 0.45 : 1,
+                 ...(wrap ? { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } : {}) }}>
+        {bloqueado && <i className="bi bi-lock-fill me-1" title="Evento bloqueado"></i>}
+        <i className={`bi ${ev.tipo_evento_icono || iconoTipo(ev.tipo_evento)} me-1`}></i>
+        <span className="fw-semibold">{fmtHora(ev.hora)}</span> {ev.descripcion}
+      </div>
+    );
+  };
 
   const celdaDia = (d, eventosDia) => {
     const key = iso(d);
@@ -801,6 +905,32 @@ export default function AgendaPage() {
                   checked={modoColor === 'descripcion'} onChange={() => setModoColor('descripcion')} />
                 <label className="form-check-label small" htmlFor="pintarDesc">Descripción</label>
               </div>
+              {modo === 'calendario' && vista === 'anio' && (
+                <>
+                  <div className="form-check form-check-inline mb-0 ms-1">
+                    <input className="form-check-input" type="checkbox" id="anioMostrarTexto"
+                      checked={anioMostrarTexto}
+                      onChange={e => setAnioMostrarTexto(e.target.checked)} />
+                    <label className="form-check-label small fw-semibold" htmlFor="anioMostrarTexto">
+                      Mostrar Texto
+                    </label>
+                  </div>
+                  <div className="d-flex align-items-center gap-1 ms-1">
+                    <button type="button" className="btn btn-sm btn-outline-secondary px-1 py-0 lh-1"
+                      title="Disminuir tamaño de texto de los eventos"
+                      disabled={anioTamanoTexto <= 6}
+                      onClick={() => setAnioTamanoTexto(n => Math.max(6, n - 1))}>
+                      <i className="bi bi-eye" style={{ fontSize: 11 }}></i><sup style={{ fontSize: 9 }}>−</sup>
+                    </button>
+                    <button type="button" className="btn btn-sm btn-outline-secondary px-1 py-0 lh-1"
+                      title="Aumentar tamaño de texto de los eventos"
+                      disabled={anioTamanoTexto >= 16}
+                      onClick={() => setAnioTamanoTexto(n => Math.min(16, n + 1))}>
+                      <i className="bi bi-eye" style={{ fontSize: 13 }}></i><sup style={{ fontSize: 9 }}>+</sup>
+                    </button>
+                  </div>
+                </>
+              )}
               {hayFiltros && (
                 <div className="d-flex align-items-center gap-2 ms-1">
                   <span className="border-start ps-3 small fw-semibold text-muted d-none d-md-inline"></span>
@@ -830,15 +960,19 @@ export default function AgendaPage() {
             <Listado eventos={eventos} onEditar={abrirEditar} canEdit={canEdit} canDel={canDel}
               eliminar={eliminar} colorDe={colorDe} modoEdicion={modoEdicion}
               tipos={tipos} areas={areas} congregaciones={congregaciones}
-              onGuardar={guardarEdicion} />
+              onGuardar={guardarEdicion} puedeBloquear={puedeBloquear}
+              onBloquear={toggleBloqueo}
+              onBloquearMasivo={puedeBloquear ? abrirBloqueoMasivo : null} />
           ) : vista === 'anio' ? (
-            <MarcoAnio size={tamanoAnio} onChangeSize={setTamanoAnio}>
+            <MarcoAnio size={tamanoAnio} onChangeSize={setTamanoAnio} minSize={minAnio}>
               <VistaAnio fecha={fecha} porDia={porDia} abrirNuevo={abrirNuevo} canAdd={canAdd}
                 onEditar={abrirEditar}
                 colorDe={colorDe}
                 mesesPorFila={mesesPorFila}
                 eventosDiaTooltip={eventosDiaTooltip}
                 onClicDia={clickDia}
+                mostrarTexto={anioMostrarTexto}
+                tamanoTexto={anioTamanoTexto}
                 onVerMes={(m) => { setFecha(new Date(fecha.getFullYear(), m, 1)); setVista('mes'); }} />
             </MarcoAnio>
           ) : vista === 'mes' ? (
@@ -872,26 +1006,37 @@ export default function AgendaPage() {
               </div>
               <form onSubmit={guardar}>
                 <div className="modal-body">
+                  {bloqueado && (
+                    <div className="alert alert-warning py-2 small mb-3">
+                      <i className="bi bi-lock-fill me-1"></i>
+                      Este evento está <strong>bloqueado</strong>: no se puede editar ni mover de fecha.
+                      {puedeBloquear && ' Desmarque «Evento bloqueado» para habilitar la edición.'}
+                    </div>
+                  )}
                   <div className="row g-3">
                     <div className="col-md-4">
                       <label className="form-label small fw-semibold">Fecha <span className="text-danger">*</span></label>
                       <input type="date" className="form-control" required value={form.fecha}
+                        disabled={deshabilitarCampos}
                         onChange={e => setForm(f => ({ ...f, fecha: e.target.value }))} />
                     </div>
                     <div className="col-md-3">
                       <label className="form-label small fw-semibold">Hora <span className="text-danger">*</span></label>
                       <input type="time" className="form-control" required value={form.hora}
+                        disabled={deshabilitarCampos}
                         onChange={e => setForm(f => ({ ...f, hora: e.target.value }))} />
                     </div>
                     <div className="col-md-5">
                       <label className="form-label small fw-semibold">Tipo <span className="text-danger">*</span></label>
                       <div className="input-group">
                         <select className="form-select" required value={form.tipo_evento}
+                          disabled={deshabilitarCampos}
                           onChange={e => setForm(f => ({ ...f, tipo_evento: e.target.value }))}>
                           <option value="">Seleccione…</option>
                           {tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
                         </select>
                         <button type="button" className="btn btn-outline-secondary" title="Refrescar tipos"
+                          disabled={deshabilitarCampos}
                           onClick={recargarTipos}>
                           <i className="bi bi-arrow-clockwise"></i>
                         </button>
@@ -902,7 +1047,8 @@ export default function AgendaPage() {
                       <div className="input-group">
                         <input className="form-control font-monospace" required readOnly value={form.area}
                           placeholder="Código" />
-                        <button type="button" className="btn btn-outline-success" onClick={() => setSelectorArea(true)}>
+                        <button type="button" className="btn btn-outline-success" disabled={deshabilitarCampos}
+                          onClick={() => setSelectorArea(true)}>
                           <i className="bi bi-search"></i>
                         </button>
                       </div>
@@ -913,7 +1059,8 @@ export default function AgendaPage() {
                       <div className="input-group">
                         <input className="form-control font-monospace" required readOnly value={form.congregacion}
                           placeholder="Código" />
-                        <button type="button" className="btn btn-outline-success" onClick={() => setSelectorCong(true)}>
+                        <button type="button" className="btn btn-outline-success" disabled={deshabilitarCampos}
+                          onClick={() => setSelectorCong(true)}>
                           <i className="bi bi-search"></i>
                         </button>
                       </div>
@@ -922,6 +1069,7 @@ export default function AgendaPage() {
                     <div className="col-12">
                       <label className="form-label small fw-semibold">Descripción <span className="text-danger">*</span></label>
                       <input className="form-control" maxLength={50} required value={form.descripcion}
+                        disabled={deshabilitarCampos}
                         placeholder="Ej: Culto de adoración"
                         onChange={e => setForm(f => ({ ...f, descripcion: e.target.value }))} />
                     </div>
@@ -930,12 +1078,13 @@ export default function AgendaPage() {
                       <div className="d-flex align-items-center gap-2 flex-wrap">
                         {COLORES.map(c => (
                           <button key={c} type="button"
-                            className="btn btn-sm rounded-circle p-0 border"
+                            className="btn btn-sm rounded-circle p-0 border" disabled={deshabilitarCampos}
                             style={{ width: 28, height: 28, background: c,
                                      boxShadow: form.color === c ? '0 0 0 3px rgba(0,0,0,0.25)' : 'none' }}
                             onClick={() => setForm(f => ({ ...f, color: c }))} />
                         ))}
                         <input type="color" value={form.color} style={{ width: 40, height: 30 }}
+                          disabled={deshabilitarCampos}
                           onChange={e => setForm(f => ({ ...f, color: e.target.value }))} />
                       </div>
                       <div className="form-text">Se usa al pintar por "Descripción" en la agenda.</div>
@@ -943,15 +1092,29 @@ export default function AgendaPage() {
                     <div className="col-12">
                       <label className="form-label small fw-semibold">Comentarios</label>
                       <textarea className="form-control" rows={2} value={form.comentarios}
+                        disabled={deshabilitarCampos}
                         placeholder="Comentarios adicionales"
                         onChange={e => setForm(f => ({ ...f, comentarios: e.target.value }))} />
+                    </div>
+                    <div className="col-12">
+                      <div className="form-check">
+                        <input className="form-check-input" type="checkbox" id="swBloqueado"
+                          checked={!!form.SwBloqueado} disabled={!puedeBloquear}
+                          onChange={e => setForm(f => ({ ...f, SwBloqueado: e.target.checked }))} />
+                        <label className="form-check-label small fw-semibold" htmlFor="swBloqueado">
+                          <i className="bi bi-lock me-1"></i>Evento bloqueado
+                        </label>
+                        <div className="form-text">
+                          Los eventos bloqueados no se pueden editar, mover ni arrastrar a otra fecha.
+                        </div>
+                      </div>
                     </div>
 
                     {/* Recurrencia */}
                     <div className="col-12">
                       <div className="form-check">
                         <input className="form-check-input" type="checkbox" id="repetir"
-                          checked={form.repetir}
+                          checked={form.repetir} disabled={deshabilitarCampos}
                           onChange={e => setForm(f => ({ ...f, repetir: e.target.checked }))} />
                         <label className="form-check-label small fw-semibold" htmlFor="repetir">
                           <i className="bi bi-arrow-repeat me-1"></i>Repetir evento (recurrencia)
@@ -1110,7 +1273,7 @@ export default function AgendaPage() {
                   </div>
                 </div>
                 <div className="modal-footer">
-                  {editando && (canAdd || canDel) && (
+                  {editando && (canAdd || canDel) && !bloqueado && (
                     <div className="me-auto d-flex gap-2">
                       {canAdd && (
                         <button type="button" className="btn btn-outline-primary" onClick={() => abrirDuplicar(editando)}>
@@ -1125,8 +1288,11 @@ export default function AgendaPage() {
                     </div>
                   )}
                   <button type="button" className="btn btn-outline-secondary" onClick={() => setModal(false)}>Cancelar</button>
-                  <button type="submit" className="btn btn-success" disabled={saving || (editando && !canEdit)}>
-                    {saving ? 'Guardando...' : (editando ? 'Actualizar' : 'Crear')}
+                  <button type="submit" className="btn btn-success"
+                    disabled={saving || (editando && !canEdit && !puedeBloquear) || (bloqueado && form.SwBloqueado)}>
+                    {saving ? 'Guardando...'
+                      : bloqueado && !form.SwBloqueado ? 'Desbloquear'
+                      : editando ? 'Actualizar' : 'Crear'}
                   </button>
                 </div>
               </form>
@@ -1203,6 +1369,56 @@ export default function AgendaPage() {
         </div>
       )}
 
+      {/* Modal bloquear / desbloquear en grupo según filtros */}
+      {bloqMasivo.open && (
+        <div className="modal d-block" style={{ background: 'rgba(0,0,0,0.6)', zIndex: 1070 }}
+          onClick={e => { if (e.target === e.currentTarget && !bloqMasivo.aplicando) setBloqMasivo(m => ({ ...m, open: false })); }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content shadow">
+              <div className="modal-header bg-dark text-white">
+                <h5 className="modal-title">
+                  <i className="bi bi-lock-fill me-2"></i>Bloqueo masivo de eventos
+                </h5>
+                <button className="btn-close btn-close-white" disabled={bloqMasivo.aplicando}
+                  onClick={() => setBloqMasivo(m => ({ ...m, open: false }))}></button>
+              </div>
+              <div className="modal-body">
+                <p className="mb-2">
+                 Se aplicará a <strong>todos los eventos que cumplan los filtros activos</strong> (todas las fechas):
+                </p>
+                <ul className="small text-muted mb-3">
+                  {filtroTipo.length > 0 && <li>Tipo: {filtroTipo.map(id => tipos.find(t => t.id === id)?.nombre || id).join(', ')}</li>}
+                  {filtroArea.length > 0 && <li>Área: {filtroArea.map(c => areas.find(a => a.codigo_area === c)?.nombre_area || c).join(', ')}</li>}
+                  {filtroCong.length > 0 && <li>Congregación: {filtroCong.map(c => congregaciones.find(x => x.codigo === c)?.nombre || c).join(', ')}</li>}
+                  {filtroDescripcion.trim() && <li>Descripción contiene: “{filtroDescripcion.trim()}”</li>}
+                </ul>
+                {bloqMasivo.cargando ? (
+                  <div className="text-muted small"><Spinner /> Calculando…</div>
+                ) : (
+                  <div className="alert alert-warning py-2 small mb-0">
+                    Alcance: <strong>{bloqMasivo.total}</strong> evento(s).
+                  </div>
+                )}
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-outline-secondary" disabled={bloqMasivo.aplicando}
+                  onClick={() => setBloqMasivo(m => ({ ...m, open: false }))}>Cancelar</button>
+                <button type="button" className="btn btn-outline-success"
+                  disabled={bloqMasivo.aplicando || bloqMasivo.cargando || bloqMasivo.total === 0}
+                  onClick={() => aplicarBloqueoMasivo(false)}>
+                  <i className="bi bi-unlock me-1"></i>Desbloquear
+                </button>
+                <button type="button" className="btn btn-warning"
+                  disabled={bloqMasivo.aplicando || bloqMasivo.cargando || bloqMasivo.total === 0}
+                  onClick={() => aplicarBloqueoMasivo(true)}>
+                  <i className="bi bi-lock-fill me-1"></i>Bloquear
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {arrastreTactil && (
         <div className="position-fixed text-white small rounded px-2 py-1 shadow"
           style={{
@@ -1222,24 +1438,27 @@ export default function AgendaPage() {
 }
 
 // ── Marco redimensionable de los 12 meses ───────────────────────────────────
-function MarcoAnio({ size, onChangeSize, children }) {
+function MarcoAnio({ size, onChangeSize, minSize, children }) {
   const frameRef = useRef(null);
   const arrastre = useRef(null);
+  const minW = minSize?.w || 340;
+  const minH = minSize?.h || 240;
 
-  const iniciar = (e) => {
+  const iniciar = (e, esquina) => {
     e.preventDefault();
     e.stopPropagation();
     const r = frameRef.current.getBoundingClientRect();
-    arrastre.current = { x: e.clientX, y: e.clientY, w: r.width, h: r.height };
+    arrastre.current = { x: e.clientX, y: e.clientY, w: r.width, h: r.height, esquina };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const mover = (e) => {
     const a = arrastre.current;
     if (!a) return;
-    const maxW = Math.max(640, (frameRef.current?.parentElement?.clientWidth || window.innerWidth) + 500);
-    const maxH = Math.max(1400, window.innerHeight * 2);
-    const w = Math.min(Math.max(340, a.w + e.clientX - a.x), maxW);
-    const h = Math.min(Math.max(240, a.h + e.clientY - a.y), maxH);
+    const maxW = Math.max(minW + 300, (frameRef.current?.parentElement?.clientWidth || window.innerWidth) + 500);
+    const maxH = Math.max(minH + 400, window.innerHeight * 2);
+    const w = Math.min(Math.max(minW, a.w + e.clientX - a.x), maxW);
+    const deltaH = a.esquina === 'top-right' ? -(e.clientY - a.y) : (e.clientY - a.y);
+    const h = Math.min(Math.max(minH, a.h + deltaH), maxH);
     onChangeSize({ w: Math.round(w), h: Math.round(h) });
   };
   const terminar = (e) => {
@@ -1252,27 +1471,35 @@ function MarcoAnio({ size, onChangeSize, children }) {
     <div style={{ overflow: 'auto', padding: 8 }}>
       <div ref={frameRef}
         style={{
-          position: 'relative', width: size ? size.w : '100%', height: size ? size.h : 'auto',
-          minWidth: 340, minHeight: 240,
+          position: 'relative',
+          width: size ? Math.max(size.w, minW) : '100%',
+          height: size ? Math.max(size.h, minH) : 'auto',
+          minWidth: minW, minHeight: minH,
           border: '1px dashed #ced4da', borderRadius: 6, padding: 4,
         }}>
         {children}
-        <div
-          onPointerDown={iniciar}
-          onPointerMove={mover}
-          onPointerUp={terminar}
-          onPointerCancel={terminar}
-          onDoubleClick={() => onChangeSize(null)}
-          title="Arrastre para ampliar o cerrar los meses (doble clic para restablecer)"
-          style={{
-            position: 'absolute', right: 0, bottom: 0, width: 22, height: 22,
-            cursor: 'nwse-resize', touchAction: 'none', zIndex: 5,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            background: '#e9ecef', border: '1px solid #ced4da',
-            borderBottomRightRadius: 5, borderTopLeftRadius: 6,
-          }}>
-          <i className="bi bi-arrows-angle-expand" style={{ fontSize: 11, color: '#6c757d' }}></i>
-        </div>
+        {[
+          { esquina: 'bottom-right', top: undefined, bottom: 0,
+            cursor: 'nwse-resize', radii: { borderBottomRightRadius: 5, borderTopLeftRadius: 6 } },
+          { esquina: 'top-right', top: 0, bottom: undefined,
+            cursor: 'nesw-resize', radii: { borderTopRightRadius: 5, borderBottomLeftRadius: 6 } },
+        ].map(h => (
+          <div key={h.esquina}
+            onPointerDown={e => iniciar(e, h.esquina)}
+            onPointerMove={mover}
+            onPointerUp={terminar}
+            onPointerCancel={terminar}
+            onDoubleClick={() => onChangeSize(null)}
+            title="Arrastre para ampliar o cerrar los meses (doble clic para restablecer)"
+            style={{
+              position: 'absolute', right: 0, top: h.top, bottom: h.bottom,
+              width: 22, height: 22, cursor: h.cursor, touchAction: 'none', zIndex: 5,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              background: '#e9ecef', border: '1px solid #ced4da', ...h.radii,
+            }}>
+            <i className="bi bi-arrows-angle-expand" style={{ fontSize: 11, color: '#6c757d' }}></i>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -1332,6 +1559,7 @@ function TooltipDia({ tip, eventos, colorDe, onCerrar, onEditar }) {
                   flex: '0 0 auto', marginTop: 4 }} />
                 <div className="min-w-0 flex-fill">
                   <span className="fw-semibold font-monospace">{fmtHora(ev.hora)}</span>{' '}
+                  {ev.SwBloqueado && <i className="bi bi-lock-fill text-warning me-1" title="Bloqueado"></i>}
                   <span>{ev.descripcion}</span>
                   {(ev.area_nombre || ev.congregacion_nombre) && (
                     <div className="text-muted" style={{ fontSize: 11 }}>
@@ -1408,7 +1636,8 @@ function mensajeErrorEvento(err) {
 }
 
 function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
-  modoEdicion, tipos, areas, congregaciones, onGuardar }) {
+  modoEdicion, tipos, areas, congregaciones, onGuardar, puedeBloquear, onBloquear,
+  onBloquearMasivo }) {
   const [orden, setOrden] = useState({ campo: 'fecha', direccion: 'asc' });
   const [borradores, setBorradores] = useState({});
   const [guardando, setGuardando] = useState(new Set());
@@ -1525,7 +1754,8 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
     const pos = filas.findIndex(ev => String(ev.id) === String(id));
     if (pos < 0) return;
     const valor = filas[pos][campo] ?? '';
-    const destino = filas.slice(pos + 1).filter(ev => String(ev[campo] ?? '') !== String(valor));
+    const destino = filas.slice(pos + 1).filter(ev =>
+      !ev.SwBloqueado && String(ev[campo] ?? '') !== String(valor));
     if (!destino.length) {
       toast.info('No hay filas diferentes debajo para copiar');
       return;
@@ -1574,7 +1804,7 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
 
   const propsEdicion = (fila, campo) => ({
     'data-campo': campo,
-    disabled: guardando.has(fila.id),
+    disabled: guardando.has(fila.id) || !!fila.SwBloqueado,
     onChange: e => cambiar(fila.id, campo, e.target.value),
     onBlur: () => guardarCelda(fila, campo),
     onKeyDown: e => {
@@ -1606,7 +1836,16 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
             {encabezado('tipo', 'Tipo')}{encabezado('area', 'Área')}
             {encabezado('congregacion', 'Congregación')}
             {encabezado('descripcion', 'Descripción')}{encabezado('comentarios', 'Comentarios')}
-            <th className="text-center">Acciones</th>
+            <th className="text-center text-nowrap">
+              Acciones
+              {onBloquearMasivo && (
+                <button type="button" className="btn btn-sm p-0 ms-2 text-warning"
+                  title="Bloquear o desbloquear masivamente según los filtros seleccionados"
+                  onClick={onBloquearMasivo}>
+                  <i className="bi bi-lock-fill"></i>
+                </button>
+              )}
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -1654,11 +1893,23 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
                 {!guardando.has(ev.id) && errores[ev.id] && (
                   <i className="bi bi-exclamation-circle text-danger me-2" title={errores[ev.id]}></i>
                 )}
+                <button type="button" className="btn btn-sm p-0 px-1 me-1"
+                  title={ev.SwBloqueado ? 'Desbloquear evento' : 'Bloquear evento'}
+                  disabled={!puedeBloquear || guardando.has(ev.id)}
+                  onClick={() => onBloquear(ev)}>
+                  <i className={`bi ${ev.SwBloqueado ? 'bi-lock-fill text-warning' : 'bi-unlock text-muted'}`}></i>
+                </button>
                 <div className="btn-group btn-group-sm">
-                  <button className="btn btn-outline-primary" disabled={!canEdit}
-                    onClick={() => onEditar(ev)} title="Editar"><i className="bi bi-pencil"></i></button>
-                  <button className="btn btn-outline-danger" disabled={!canDel}
-                    onClick={() => eliminar(ev)} title="Eliminar"><i className="bi bi-trash"></i></button>
+                  <button className="btn btn-outline-primary" disabled={!canEdit || !!ev.SwBloqueado}
+                    onClick={() => onEditar(ev)}
+                    title={ev.SwBloqueado ? 'El evento está bloqueado' : 'Editar'}>
+                    <i className="bi bi-pencil"></i>
+                  </button>
+                  <button className="btn btn-outline-danger" disabled={!canDel || !!ev.SwBloqueado}
+                    onClick={() => eliminar(ev)}
+                    title={ev.SwBloqueado ? 'El evento está bloqueado' : 'Eliminar'}>
+                    <i className="bi bi-trash"></i>
+                  </button>
                 </div>
               </td>
             </tr>
@@ -1670,7 +1921,8 @@ function Listado({ eventos, onEditar, canEdit, canDel, eliminar, colorDe,
 }
 
 function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd,
-  onClicDia, colorDe, mesesPorFila = 4, eventosDiaTooltip }) {
+  onClicDia, colorDe, mesesPorFila = 4, eventosDiaTooltip,
+  mostrarTexto = false, tamanoTexto = 9 }) {
   const y = fecha.getFullYear();
   const columnas = Math.max(1, Math.min(4, mesesPorFila));
   const filas = Math.ceil(12 / columnas);
@@ -1690,7 +1942,7 @@ function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd,
               <button className="btn btn-link text-decoration-none fw-semibold text-dark"
                 onClick={() => onVerMes(m)}>
                 {MESES[m]}
-                <i className="bi bi-zoom-in ms-1 small text-muted"></i>
+                <i className="bi bi-search ms-1 small text-muted"></i>
               </button>
               {canAdd && (
                 <button type="button" className="btn btn-sm p-0 text-muted" title={`Agregar evento en ${MESES[m]}`}
@@ -1711,21 +1963,49 @@ function VistaAnio({ fecha, porDia, onVerMes, abrirNuevo, canAdd,
                   const key = iso(d);
                   const evs = porDia[key] || [];
                   const esHoy = mismoDia(d, new Date());
+                  const lineas = mostrarTexto
+                    ? Math.min(evs.length, 3) + (evs.length > 3 ? 1 : 0) : 0;
+                  const minAlto = mostrarTexto
+                    ? 18 + lineas * Math.ceil(tamanoTexto * 1.2) : 20;
                   return (
                     <div key={key} className="text-center"
                       {...(eventosDiaTooltip ? eventosDiaTooltip(key) : {})}
                       style={{ width: '14.28%', cursor: 'pointer', display: 'flex',
-                        flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}
+                        flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                        overflow: 'hidden', minHeight: minAlto }}
                       onClick={() => onClicDia(d, evs.length === 1 ? evs[0] : null)}>
                       <span className={`small rounded-circle ${esHoy ? 'bg-success text-white' : ''}`}
                         style={{ display: 'inline-block', width: 18, height: 18, lineHeight: '18px', fontSize: 10 }}>
                         {d.getDate()}
                       </span>
-                      <div className="d-flex justify-content-center gap-1" style={{ height: 6 }}>
-                        {evs.slice(0, 3).map(ev => (
-                          <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: colorDe(ev) }} />
-                        ))}
-                      </div>
+                      {mostrarTexto ? (
+                        <div className="w-100 d-flex flex-column" style={{ marginTop: 1, minWidth: 0 }}>
+                          {evs.slice(0, 3).map(ev => (
+                            <div key={ev.id} className="text-truncate"
+                              title={`${fmtHora(ev.hora)} · ${ev.descripcion}${ev.SwBloqueado ? ' (Bloqueado)' : ''}`}
+                              onClick={e => { e.stopPropagation(); onClicDia(d, ev); }}
+                              style={{ fontSize: tamanoTexto, lineHeight: 1.15, color: colorDe(ev),
+                                       fontWeight: ev.SwBloqueado ? 700 : 400, cursor: 'pointer' }}>
+                              {ev.SwBloqueado && <i className="bi bi-lock-fill me-1"
+                                style={{ fontSize: Math.max(6, tamanoTexto - 1) }}></i>}
+                              {ev.descripcion}
+                            </div>
+                          ))}
+                          {evs.length > 3 && (
+                            <div className="text-muted" style={{ fontSize: Math.max(6, tamanoTexto - 1) }}>
+                              +{evs.length - 3} más
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="d-flex justify-content-center gap-1" style={{ height: 6 }}>
+                          {evs.slice(0, 3).map(ev => (
+                            <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%',
+                              background: colorDe(ev),
+                              boxShadow: ev.SwBloqueado ? '0 0 0 1px #212529' : 'none' }} />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1848,7 +2128,10 @@ function VistaDia({ fecha, eventos, abrirNuevo, onEditar, canAdd, onDrop, canMov
                       {ev.tipo_evento_nombre}
                     </span>
                   </td>
-                  <td className="fw-semibold">{ev.descripcion}</td>
+                  <td className="fw-semibold">
+                    {ev.SwBloqueado && <i className="bi bi-lock-fill text-warning me-1" title="Bloqueado"></i>}
+                    {ev.descripcion}
+                  </td>
                   <td>{ev.area_nombre || ev.area}</td>
                   <td>{ev.congregacion_nombre || ev.congregacion}</td>
                   <td className="small text-muted">{ev.comentarios || '—'}</td>

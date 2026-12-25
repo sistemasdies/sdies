@@ -16,3 +16,4 @@ export const deleteEvento    = (id)     => API.delete(`/agenda/eventos/${id}/`);
 export const moverEvento     = (id, d)  => API.post(`/agenda/eventos/${id}/mover/`, d);
 export const duplicarEvento  = (id, d)  => API.post(`/agenda/eventos/${id}/duplicar/`, d);
 export const recolorearEventos = (data) => API.post('/agenda/eventos/recolorear/', data);
+export const bloquearMasivoEventos = (data) => API.post('/agenda/eventos/bloquear-masivo/', data);
