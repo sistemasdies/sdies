@@ -124,24 +124,28 @@ export default function AsientosPage() {
     getTerceros({ page_size: 10000 }).then(r => setOpciones(o => ({ ...o, terceros:r.data.results || r.data }))).catch(()=>{});
   }, []);
 
-  // Rehidratar filtros guardados (solo si no vengo navegando con filtro en la URL)
+  // Rehidratar filtros, orden y tamaño de página en un solo paso, antes de
+  // lanzar la primera consulta (evita cargar dos veces al entrar al módulo).
+  const [hidratado, setHidratado] = useState(false);
   useEffect(() => {
-    if (!prefsListo || !prefs || initialComp) return;
-    const guardados = prefs['asientos'];
+    if (!prefsListo || hidratado) return;
+    const guardados = initialComp ? null : prefs?.['asientos'];
     if (guardados?.filtros) {
       setFiltros(f => ({ ...f, ...guardados.filtros, comprobante: guardados.filtros.comprobante || f.comprobante }));
       if (guardados.orden) setOrden(guardados.orden);
     }
-  }, [prefsListo]);
+    if (guardados?.pageSize) setPageSize(guardados.pageSize);
+    setHidratado(true);
+  }, [prefsListo, hidratado, prefs, initialComp]);
 
-  // Persistir filtros en preferencias cada vez que cambian (con debounce sencillo)
+  // Persistir filtros, orden y tamaño de página en preferencias (debounce sencillo)
   useEffect(() => {
-    if (!guardarPrefs) return;
+    if (!hidratado || !guardarPrefs) return;
     const prefsAtrasadas = setTimeout(() => {
-      guardarPrefs({ 'asientos': { ...(prefs?.['asientos'] || {}), filtros, orden } });
+      guardarPrefs({ 'asientos': { ...(prefs?.['asientos'] || {}), filtros, orden, pageSize } });
     }, 600);
     return () => clearTimeout(prefsAtrasadas);
-  }, [filtros, orden]);
+  }, [hidratado, filtros, orden, pageSize]);
 
   const cargar = useCallback(() => {
     setLoading(true);
@@ -179,7 +183,10 @@ export default function AsientosPage() {
     }).catch(()=>{}).finally(() => setLoading(false));
   }, [pagina, filtros, orden, pageSize]);
 
-  useEffect(() => { cargar(); }, [cargar]);
+  useEffect(() => {
+    if (!hidratado) return;
+    cargar();
+  }, [hidratado, cargar]);
 
   const abrirEliminar = (a) => setEliminar({ show:true, cod_comprob:a.cod_comprob, num_comprob:a.num_comprob, ok:'', loading:false });
 
@@ -950,21 +957,22 @@ export default function AsientosPage() {
                         </span>
                       </div>
                     )}
-                    <table className="table table-sm table-striped mb-0">
+                    <table className="table table-sm table-striped mb-0"
+                      style={{ tableLayout:'fixed', width:'100%', minWidth:1026 }}>
                       <thead className="table-light" style={{position:'sticky', top:0, zIndex:1}}>
                         <tr>
-                          <th className="text-center" style={{width:60}}>Item</th>
-                          <th>Cuenta</th>
-                          <th style={{width:90}}>Descripción</th>
-                          <th>Cedula</th>
-                          <th style={{width:80}}>Tercero</th>
-                          <th style={{width:200}}>Observación</th>
-                          <th>Doc ref.</th>
-                          <th>Doc soporte</th>
-                          <th>C. costo</th>
-                          <th className="text-end">Débito</th>
-                          <th className="text-end">Crédito</th>
-                          {editando && <th className="text-center">Acción</th>}
+                          <th className="text-center" style={{width:42}}>Item</th>
+                          <th style={{width:90}}>Cuenta</th>
+                          <th style={{width:78}}>Descripción</th>
+                          <th style={{width:85}}>Cédula</th>
+                          <th style={{width:78}}>Tercero</th>
+                          <th style={{width:140}}>Observación</th>
+                          <th style={{width:75}}>Doc ref.</th>
+                          <th style={{width:78}}>Doc soporte</th>
+                          <th style={{width:140}}>C. costo</th>
+                          <th className="text-end" style={{width:110}}>Débito</th>
+                          <th className="text-end" style={{width:110}}>Crédito</th>
+                          {editando && <th className="text-center" style={{width:125}}>Acción</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -1001,7 +1009,7 @@ export default function AsientosPage() {
                                 ) : <code>{l.cuenta}</code>}
                               </td>
                               <td className="small">
-                                <span className="d-block text-truncate" style={{fontSize:'80%'}}
+                                <span className="d-block text-truncate" style={{fontSize:'80%', minWidth:0}}
                                   title={ed ? descCuenta(e.cuenta) : l.cuenta_descripcion}>
                                   {ed ? descCuenta(e.cuenta) : l.cuenta_descripcion}
                                 </span>
@@ -1023,18 +1031,20 @@ export default function AsientosPage() {
                                 ) : (l.cedula || '')}
                               </td>
                               <td className="small">
-                                <span className="d-block text-truncate" style={{fontSize:'80%'}}
+                                <span className="d-block text-truncate" style={{fontSize:'80%', minWidth:0}}
                                   title={ed ? nombreTerc(e.cedula) : (l.tercero_nombre || '')}>
                                   {ed ? nombreTerc(e.cedula) : (l.tercero_nombre || '')}
                                 </span>
                               </td>
-                              <td>
+                              <td style={{ verticalAlign:'top' }}>
                                 {ed ? (
-                                  <input className="form-control form-control-sm" maxLength={200}
+                                  <textarea className="form-control form-control-sm" rows={2}
+                                    maxLength={200} style={{ resize:'vertical', minHeight:36 }}
                                     value={e.observacion}
                                     onChange={ev => setEdit(l.id, 'observacion', ev.target.value)} />
                                 ) : (
-                                  <span className="d-block text-truncate" title={l.observacion || ''}>
+                                  <span className="d-block small" title={l.observacion || ''}
+                                    style={{ whiteSpace:'normal', overflowWrap:'anywhere', lineHeight:1.25 }}>
                                     {l.observacion || ''}
                                   </span>
                                 )}
@@ -1065,7 +1075,7 @@ export default function AsientosPage() {
                                     {(descCentro(e.centro_costo)
                                       || (e.centro_costo && e.centro_costo === l.centro_costo ? l.cc_descripcion : '')) && (
                                       <span className="small text-truncate flex-grow-1"
-                                        style={{fontSize:'80%'}}
+                                        style={{fontSize:'80%', minWidth:0}}
                                         title={descCentro(e.centro_costo) || l.cc_descripcion}>
                                         {descCentro(e.centro_costo)
                                           || (e.centro_costo === l.centro_costo ? l.cc_descripcion : '')}

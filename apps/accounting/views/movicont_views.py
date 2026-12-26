@@ -349,20 +349,18 @@ class MoviContViewSet(viewsets.GenericViewSet):
         cedulas = _multi(p, 'cedula')
         if cedulas: qs = qs.filter(cedula__in=cedulas)
 
-        # Rangos por renglón (se aplican antes de agrupar)
-        deb_min = _numero(p, 'vr_debitos_min')
-        deb_max = _numero(p, 'vr_debitos_max')
-        cre_min = _numero(p, 'vr_creditos_min')
-        cre_max = _numero(p, 'vr_creditos_max')
-        if deb_min is not None: qs = qs.filter(vr_debitos__gte=deb_min)
-        if deb_max is not None: qs = qs.filter(vr_debitos__lte=deb_max)
-        if cre_min is not None: qs = qs.filter(vr_creditos__gte=cre_min)
-        if cre_max is not None: qs = qs.filter(vr_creditos__lte=cre_max)
-
+        # Rango de Nº de comprobante (común a todas las líneas del movimiento)
         num_min = _numero(p, 'num_comprob_min')
         num_max = _numero(p, 'num_comprob_max')
         if num_min is not None: qs = qs.filter(num_comprob__gte=num_min)
         if num_max is not None: qs = qs.filter(num_comprob__lte=num_max)
+
+        # Rangos de débito/crédito sobre el TOTAL del movimiento (no por renglón),
+        # aplicados después de agrupar para coincidir con las columnas mostradas.
+        deb_min = _numero(p, 'vr_debitos_min')
+        deb_max = _numero(p, 'vr_debitos_max')
+        cre_min = _numero(p, 'vr_creditos_min')
+        cre_max = _numero(p, 'vr_creditos_max')
 
         doc_ref = p.get('doc_ref')
         if doc_ref: qs = qs.filter(doc_ref__icontains=doc_ref)
@@ -376,14 +374,56 @@ class MoviContViewSet(viewsets.GenericViewSet):
         scope = user_scope(request.user)
         qs = self._aplicar_lectura(qs, scope)
 
+        orden = p.get('orden')
+        campos_orden = {'cod_comprob', 'num_comprob', 'fecha',
+                        'num_lineas', 'total_debitos', 'total_creditos'}
+        campo_orden = None
+        if orden:
+            base = orden[1:] if orden.startswith('-') else orden
+            if base in campos_orden:
+                campo_orden = orden
+
+        def _ordenar(queryset):
+            return queryset.order_by(campo_orden, '-fecha', '-num_comprob', '-cod_comprob') \
+                if campo_orden else queryset.order_by('-fecha', '-num_comprob', '-cod_comprob')
+
+        # Paso 1: agrupación ligera para paginar (SUM/COUNT + HAVING sobre totales),
+        # sin subconsultas correlacionadas ni anotación de editable.
+        claves = _ordenar(
+            qs.values('cod_comprob', 'num_comprob', 'fecha')
+              .annotate(
+                  total_debitos=Sum('vr_debitos'),
+                  total_creditos=Sum('vr_creditos'),
+                  num_lineas=Count('id'),
+              )
+        )
+        if deb_min is not None: claves = claves.filter(total_debitos__gte=deb_min)
+        if deb_max is not None: claves = claves.filter(total_debitos__lte=deb_max)
+        if cre_min is not None: claves = claves.filter(total_creditos__gte=cre_min)
+        if cre_max is not None: claves = claves.filter(total_creditos__lte=cre_max)
+
+        page = self.paginate_queryset(claves)
+        filas_pagina = list(page or [])
+
+        # Paso 2: las subconsultas, totales y editable se calculan ÚNICAMENTE
+        # sobre las líneas de los movimientos de esta página (≤ page_size).
+        cond_pagina = Q()
+        for fila in filas_pagina:
+            cond_pagina |= Q(
+                cod_comprob=fila['cod_comprob'],
+                num_comprob=fila['num_comprob'],
+                fecha=fila['fecha'],
+            )
+        page_qs = qs.filter(cond_pagina) if filas_pagina else qs.none()
+
         # Primeras dos líneas del movimiento (por item_comprob) para la lista
-        lineas_mov = qs.filter(
+        lineas_mov = page_qs.filter(
             cod_comprob=OuterRef('cod_comprob'),
             num_comprob=OuterRef('num_comprob'),
         ).order_by('item_comprob')
 
-        grouped = (
-            qs.values('cod_comprob', 'num_comprob', 'fecha')
+        grouped = _ordenar(
+            page_qs.values('cod_comprob', 'num_comprob', 'fecha')
               .annotate(
                   total_debitos=Sum('vr_debitos'),
                   total_creditos=Sum('vr_creditos'),
@@ -409,20 +449,9 @@ class MoviContViewSet(viewsets.GenericViewSet):
                       output_field=CharField(),
                   ),
               )
-              .order_by('-fecha', '-num_comprob', '-cod_comprob')
         )
         grouped = self._annotar_editable(grouped, scope)
-
-        orden = p.get('orden')
-        campos_orden = {'cod_comprob', 'num_comprob', 'fecha',
-                        'num_lineas', 'total_debitos', 'total_creditos'}
-        if orden:
-            base = orden[1:] if orden.startswith('-') else orden
-            if base in campos_orden:
-                grouped = grouped.order_by(orden)
-
-        page = self.paginate_queryset(grouped)
-        return self.get_paginated_response(MoviContAsientoSerializer(page, many=True).data)
+        return self.get_paginated_response(MoviContAsientoSerializer(grouped, many=True).data)
 
     def create(self, request):
         serializer = MoviContCreateSerializer(data=request.data, context={'request': request})
