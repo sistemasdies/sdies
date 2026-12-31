@@ -10,6 +10,7 @@ const MODULE_MAP = {
   '/comprobantes':        'comprobantes',
   '/periodos':            'periodos',
   '/reportes':            'reportes',
+  '/informes/libro-diario':      'reportes',
   '/informes/auxiliares':        'auxiliares',
   '/informes/comparativo-meses': 'saldos_meses',
   '/informes/presupuesto-vs-real': 'presupuesto',

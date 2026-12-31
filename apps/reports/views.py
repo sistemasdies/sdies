@@ -21,6 +21,7 @@ from apps.membresia.views.membresia_views import MembresiaViewSet
 from apps.organizacion.models.datos_generales import DatosGenerales
 from apps.reports.services.balance_sheet import ReportService
 from apps.reports.services.auxiliares import auxiliares, CAMPOS_ORDEN
+from apps.reports.services.libro_diario import libro_diario
 from apps.reports.services.comparativo import comparativo_meses, PeriodoInvalido
 from apps.accounting.services.balance_service import BalanceService
 from apps.users.services.scopes import scope_para_informes, user_scope
@@ -135,6 +136,33 @@ class AuxiliaresView(APIView):
             observacion=(p.get('observacion') or '').strip() or None,
         )
         return Response(data)
+
+
+class LibroDiarioView(APIView):
+    module             = 'reportes'
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        p = request.query_params
+        fecha_desde = _fecha(request, 'fecha_desde')
+        fecha_hasta = _fecha(request, 'fecha_hasta')
+        scope = scope_para_informes(request.user)
+        orden = (p.get('orden') or 'fecha').lower()
+        dir_orden = (p.get('dir') or 'asc').lower()
+        return Response(libro_diario(
+            fecha_desde=fecha_desde,
+            fecha_hasta=fecha_hasta,
+            comprobantes=_multi(p, 'comprobante'),
+            centros=_multi(p, 'centro_costo'),
+            con_saldo_anterior=(p.get('con_saldo_anterior', 'no').lower()
+                                in {'si', 'true', '1', 'on'}),
+            orden=orden if orden in {'fecha', 'cod_comprob', 'num_comprob',
+                                     'item_comprob', 'cuenta', 'centro_costo',
+                                     'doc_ref', 'tercero', 'descripcion',
+                                     'debito', 'credito'} else 'fecha',
+            dir_orden=dir_orden if dir_orden in {'asc', 'desc'} else 'asc',
+            scope=scope,
+        ))
 
 
 class ComparativoMesesView(APIView):

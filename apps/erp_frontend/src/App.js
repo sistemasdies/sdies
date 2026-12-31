@@ -34,6 +34,7 @@ import IdiomasPage      from './pages/Idiomas/IdiomasPage';
 import GenerarPresupuestoPage from './pages/Presupuesto/GenerarPresupuestoPage';
 import PresupuestoVsRealPage from './pages/Presupuesto/PresupuestoVsRealPage';
 import BloquearFechaPage from './pages/BloquearFecha/BloquearFechaPage';
+import LibroDiarioPage   from './pages/Informes/LibroDiarioPage';
 import AuxiliaresPage    from './pages/Informes/AuxiliaresPage';
 import ComparativoMesesPage from './pages/Informes/ComparativoMesesPage';
 import MembresiaPage    from './pages/Membresia/MembresiaPage';
@@ -130,6 +131,7 @@ function AppRoutes() {
       <Route path="/actividades/visitacion"       element={<PrivateRoute><VisitacionPage /></PrivateRoute>} />
       <Route path="/agenda"                 element={<PrivateRoute><AgendaPage /></PrivateRoute>} />
       <Route path="/agenda/tipos-evento"    element={<PrivateRoute><TiposEventoPage /></PrivateRoute>} />
+      <Route path="/informes/libro-diario"        element={<PrivateRoute><LibroDiarioPage /></PrivateRoute>} />
       <Route path="/informes/auxiliares"          element={<PrivateRoute><AuxiliaresPage /></PrivateRoute>} />
       <Route path="/informes/comparativo-meses"   element={<PrivateRoute><ComparativoMesesPage /></PrivateRoute>} />
       <Route path="/informes/balances"            element={<PrivateRoute><Navigate to="/dashboard" replace /></PrivateRoute>} />

@@ -25,6 +25,15 @@ const FILTROS_INICIALES = {
   num_comprob_min:'', num_comprob_max:'', doc_ref:'', doc_soporte:'', observacion:'',
 };
 
+// Si "fecha desde" es el día 1 de un mes, "fecha hasta" pasa al último día de ese mes.
+const ultimoDiaDelMes = (isoFecha) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoFecha || '');
+  if (!m || Number(m[3]) !== 1) return null;
+  const y = Number(m[1]), mes = Number(m[2]);
+  const ultimo = new Date(y, mes, 0).getDate();
+  return `${m[1]}-${m[2]}-${String(ultimo).padStart(2, '0')}`;
+};
+
 // Anchos de la tabla de asientos (px). Las columnas fijas no cambian y el
 // sobrante se reparte entre Cuenta 1, Cuenta 2, Observación, Débitos y Créditos.
 const ANCHOS_FIJOS = 472; // 70 + 64 + 60 + 70 + 100 + 108
@@ -613,7 +622,11 @@ export default function AsientosPage() {
                 <label className="form-label small mb-1">Fecha desde</label>
                 <input type="date" className="form-control form-control-sm"
                   value={filtros.fecha_desde}
-                  onChange={e => setFiltros({...filtros, fecha_desde: e.target.value})} />
+                  onChange={e => {
+                    const v = e.target.value;
+                    const hasta = ultimoDiaDelMes(v);
+                    setFiltros(f => ({ ...f, fecha_desde: v, ...(hasta ? { fecha_hasta: hasta } : {}) }));
+                  }} />
               </div>
               <div className="col-md-3 col-lg-1">
                 <label className="form-label small mb-1">Fecha hasta</label>

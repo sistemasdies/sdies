@@ -23,10 +23,20 @@ const GRUPOS = [
       { to: '/comprobantes',        icon: 'bi-receipt',             label: 'Comprobantes',            mod: 'comprobantes' },
       { to: '/centros-costo',       icon: 'bi-bullseye',            label: 'Centros de Costo',        mod: 'centros_costo' },
       { to: '/terceros',            icon: 'bi-people',             label: 'Terceros',                mod: 'terceros' },
-      { to: '/informes/auxiliares',          icon: 'bi-list-ul',       label: 'Auxiliares',          mod: 'auxiliares' },
-      { to: '/informes/comparativo-meses',    icon: 'bi-calendar3',     label: 'Saldos Meses/Años',   mod: 'saldos_meses' },
-      { to: '/informes/presupuesto-vs-real',  icon: 'bi-graph-up-arrow', label: 'Presupuesto vs Real', mod: 'presupuesto' },
-      { to: '/reportes',                    icon: 'bi-cash-coin',        label: 'Balances',          mod: 'reportes' },
+      {
+        key: 'reportes',
+        icon: 'bi-bar-chart-line',
+        label: 'Reportes',
+        mod: null,
+        requerir_hijos: true,
+        hijos: [
+          { to: '/informes/libro-diario',        icon: 'bi-journal-text',  label: 'Libro Diario',        mod: 'reportes' },
+          { to: '/informes/auxiliares',          icon: 'bi-list-ul',       label: 'Auxiliares',          mod: 'auxiliares' },
+          { to: '/informes/comparativo-meses',    icon: 'bi-calendar3',     label: 'Saldos Meses/Años',   mod: 'saldos_meses' },
+          { to: '/informes/presupuesto-vs-real',  icon: 'bi-graph-up-arrow', label: 'Presupuesto vs Real', mod: 'presupuesto' },
+          { to: '/reportes',                    icon: 'bi-cash-coin',        label: 'Balances',          mod: 'reportes' },
+        ],
+      },
     ],
   },
   {
@@ -137,8 +147,13 @@ export default function Sidebar({ onToggle }) {
     GRUPOS.forEach(g => {
       const abre = g.base
         ? location.pathname.startsWith(g.base)
-        : (g.hijos?.some(h => location.pathname.startsWith(h.to)));
+        : (g.hijos?.some(h =>
+            (h.to && location.pathname.startsWith(h.to)) ||
+            (h.hijos?.some(n => location.pathname.startsWith(n.to)))));
       if (abre) inc[g.key] = true;
+      (g.hijos || []).forEach(h => {
+        if (h.hijos?.some(n => location.pathname.startsWith(n.to))) inc[h.key] = true;
+      });
     });
     return inc;
   });
@@ -147,6 +162,7 @@ export default function Sidebar({ onToggle }) {
 
   const puedeVer = (item) => {
     if (item.soloStaff) return !!(user?.is_superuser || user?.is_staff);
+    if (item.requerir_hijos && item.hijos) return item.hijos.some(puedeVer);
     if (!item.mod) return true;
     if (user?.is_superuser) return true;
     // Visible si tiene cualquier permiso del módulo (no solo 'acceder')
@@ -206,7 +222,9 @@ export default function Sidebar({ onToggle }) {
           const abierto = abiertos[g.key];
           const activo = g.base
             ? location.pathname.startsWith(g.base)
-            : hijosVisibles.some(h => location.pathname.startsWith(h.to));
+            : hijosVisibles.some(h =>
+                (h.to && location.pathname.startsWith(h.to)) ||
+                (h.hijos?.some(n => location.pathname.startsWith(n.to))));
           return (
             <div key={g.key}>
               <button
@@ -219,15 +237,47 @@ export default function Sidebar({ onToggle }) {
               </button>
               {abierto && (
                 <div className="ms-3 border-start border-secondary">
-                  {hijosVisibles.map(h => (
-                    <NavLink key={h.to} to={h.to}
-                      className={({ isActive }) =>
-                        `d-flex align-items-center gap-2 px-3 py-2 text-decoration-none small
-                         ${isActive ? 'bg-success text-white' : 'text-white-50'}`}>
-                      <i className={`bi ${h.icon}`}></i>
-                      <span>{h.label}</span>
-                    </NavLink>
-                  ))}
+                  {hijosVisibles.map(h => {
+                    if (h.hijos) {
+                      const hijosSub = h.hijos.filter(puedeVer);
+                      const abiertoSub = abiertos[h.key];
+                      const activoSub = hijosSub.some(n => location.pathname.startsWith(n.to));
+                      return (
+                        <div key={h.key}>
+                          <button
+                            className={`d-flex align-items-center gap-2 px-3 py-2 w-100 border-0 bg-transparent text-start small ${
+                              abiertoSub || activoSub ? 'text-white' : 'text-white-50'}`}
+                            onClick={() => toggle(h.key)}>
+                            <i className={`bi ${h.icon}`}></i>
+                            <span className="flex-grow-1">{h.label}</span>
+                            <i className={`bi bi-chevron-${abiertoSub ? 'down' : 'right'} small`}></i>
+                          </button>
+                          {abiertoSub && (
+                            <div className="ms-3 border-start border-secondary">
+                              {hijosSub.map(n => (
+                                <NavLink key={n.to} to={n.to}
+                                  className={({ isActive }) =>
+                                    `d-flex align-items-center gap-2 px-3 py-2 text-decoration-none small
+                                     ${isActive ? 'bg-success text-white' : 'text-white-50'}`}>
+                                  <i className={`bi ${n.icon}`}></i>
+                                  <span>{n.label}</span>
+                                </NavLink>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <NavLink key={h.to} to={h.to}
+                        className={({ isActive }) =>
+                          `d-flex align-items-center gap-2 px-3 py-2 text-decoration-none small
+                           ${isActive ? 'bg-success text-white' : 'text-white-50'}`}>
+                        <i className={`bi ${h.icon}`}></i>
+                        <span>{h.label}</span>
+                      </NavLink>
+                    );
+                  })}
                 </div>
               )}
             </div>
