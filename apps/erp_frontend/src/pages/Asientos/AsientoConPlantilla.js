@@ -23,12 +23,12 @@ const esDig  = v => v?.toString().toUpperCase().trim() === DIGIT;
 // ── Heredar campo vacío del renglón anterior ──────────────────────────────
 const heredarAnterior = (detalles) => {
   const res = [];
-  const ultimoReal = { cuenta:'', observacion:'', cedula:'', centro_costo:'' };
+  const ultimoReal = { cuenta:'', doc_ref:'', observacion:'', cedula:'', centro_costo:'' };
 
   for (let i = 0; i < detalles.length; i++) {
     const d = { ...detalles[i] };
 
-    ['cuenta','observacion','cedula','centro_costo'].forEach(campo => {
+    ['cuenta','doc_ref','observacion','cedula','centro_costo'].forEach(campo => {
       if (!d[campo]) {
         // Vacío → hereda el último valor real
         d[campo] = ultimoReal[campo] || '';
@@ -51,6 +51,7 @@ const construirWizard = (lineas) => {
     const base = { lineaIdx: idx, lineaNum: idx + 1, total: lineas.length,
                    descripcionOriginal: l.descripcionOriginal || '' };
     if (esDig(l.cuenta))       pasos.push({ ...base, campo:'cuenta',       tipo:'cuenta',   label:'Cuenta contable'  });
+    if (esDig(l.doc_ref))      pasos.push({ ...base, campo:'doc_ref',      tipo:'texto',    label:'Doc. referencia'  });
     if (esDig(l.observacion))  pasos.push({ ...base, campo:'observacion',  tipo:'texto',    label:'Observación'      });
     if (esDig(l.cedula))       pasos.push({ ...base, campo:'cedula',       tipo:'tercero',  label:'Código / Tercero' });
     if (esDig(l.centro_costo)) pasos.push({ ...base, campo:'centro_costo', tipo:'cc',       label:'Centro de costo'  });
@@ -242,6 +243,7 @@ export default function AsientoConPlantilla() {
     const lineasBase = heredados.map(d => ({
       cuenta:              esDig(d.cuenta)       ? DIGIT : resolverCaja(d.cuenta       || '', 'cuenta'),
       cuenta_desc:         '',
+      doc_ref:             esDig(d.doc_ref)      ? DIGIT : resolverCaja(d.doc_ref      || '', 'doc_ref'),
       observacion:         esDig(d.observacion)  ? DIGIT : resolverCaja(d.observacion  || '', 'observacion'),
       cedula:              esDig(d.cedula)        ? DIGIT : resolverCaja(d.cedula       || '', 'cedula'),
       tercero_nombre:      '',
@@ -456,7 +458,7 @@ export default function AsientoConPlantilla() {
   const cuadra   = Math.abs(totalDeb-totalCre)<0.01;
 
   const pendientes = lineas.filter(l=>
-    [l.cuenta,l.observacion,l.cedula,l.centro_costo,l.vr_debitos,l.vr_creditos]
+    [l.cuenta,l.doc_ref,l.observacion,l.cedula,l.centro_costo,l.vr_debitos,l.vr_creditos]
     .some(v=>esDig(v))).length;
 
   // ── Guardar ───────────────────────────────────────────────────────────
@@ -488,6 +490,8 @@ export default function AsientoConPlantilla() {
         lineas: validas.map((l,i) => ({
           item_comprob: i+1,
           cuenta:       l.cuenta,
+          // Si la línea tiene doc_ref propio se usa; si no, hereda el de la cabecera
+          ...(!esDig(l.doc_ref) && l.doc_ref ? { doc_ref: l.doc_ref } : {}),
           observacion:  !esDig(l.observacion)  ? l.observacion  : '',
           vr_debitos:   parseFloat(l.vr_debitos)  || 0,
           vr_creditos:  parseFloat(l.vr_creditos) || 0,
@@ -887,12 +891,14 @@ export default function AsientoConPlantilla() {
                         type={paso.tipo==='monto'?'number':'text'}
                         min={paso.tipo==='monto'?'0':undefined}
                         step={paso.tipo==='monto'?'0.01':undefined}
+                        maxLength={paso.campo==='doc_ref'?14:undefined}
                         className={`form-control form-control-lg text-center ${errWiz?'is-invalid':''}`}
                         style={{fontSize:22,fontWeight:500,width:280,maxWidth:'90%'}}
                         placeholder={
                           paso.tipo==='monto'  ?'0.00':
                           paso.tipo==='cuenta' ?'Ej: 110505':
                           paso.tipo==='tercero'?'Ej: 1234567890':
+                          paso.campo==='doc_ref'?'Ej: FAC-001':
                           paso.tipo==='cc'     ?'Ej: CC001':'...'}
                         value={valorWiz}
                         onChange={e=>{setValorWiz(e.target.value);setErrWiz('');}}
@@ -1031,6 +1037,7 @@ export default function AsientoConPlantilla() {
                   <thead className="table-dark">
                     <tr>
                       <th style={{width:140}}>Cuenta</th>
+                      <th style={{width:110}}>Doc. Ref</th>
                       <th style={{width:'8%'}}>Descripción</th>
                       <th style={{width:465}}>Observación</th>
                       <th style={{width:140}}>Cedula</th>
@@ -1046,7 +1053,7 @@ export default function AsientoConPlantilla() {
                       const isDig = v => v&&v.toString().toUpperCase()===DIGIT;
                       return (
                         <tr key={i} onFocus={() => setFilaActiva(i)}
-                          className={isDig(l.vr_debitos)||isDig(l.vr_creditos)||isDig(l.cuenta)?'table-warning':''}>
+                          className={isDig(l.vr_debitos)||isDig(l.vr_creditos)||isDig(l.cuenta)||isDig(l.doc_ref)?'table-warning':''}>
 
                           {/* CUENTA + F3 */}
                           <td>
@@ -1075,6 +1082,17 @@ export default function AsientoConPlantilla() {
                                 {cuentas.map(c=><option key={c.id} value={c.codigo}>{c.descripcion}</option>)}
                               </datalist>
                             </div>
+                          </td>
+
+                          {/* Doc. referencia */}
+                          <td>
+                            <input
+                              data-fila={i} data-campo="doc_ref"
+                              maxLength={14}
+                              className={`form-control form-control-sm font-monospace ${isDig(l.doc_ref)?'border-danger':''}`}
+                              value={isDig(l.doc_ref)?'':(l.doc_ref||'')}
+                              placeholder="Ref."
+                              onChange={e=>updateLinea(i,'doc_ref',e.target.value)}/>
                           </td>
 
                           {/* Descripción cuenta (readonly) */}
@@ -1196,7 +1214,7 @@ export default function AsientoConPlantilla() {
                   </tbody>
                   <tfoot className={cuadra?'table-success':'table-danger'}>
                     <tr>
-                      <td colSpan={6} className="text-end fw-semibold">
+                      <td colSpan={7} className="text-end fw-semibold">
                         {cuadra
                           ?<><i className="bi bi-check-circle-fill text-success me-1"></i>Cuadra</>
                           :<><i className="bi bi-x-circle-fill text-danger me-1"></i>

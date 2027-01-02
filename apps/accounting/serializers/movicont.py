@@ -15,10 +15,12 @@ class MoviContLineaSerializer(serializers.ModelSerializer):
     centro_costo = serializers.SlugRelatedField(slug_field='codigo',
                                                 queryset=CentroCosto.objects.all(),
                                                 allow_null=True, required=False)
+    doc_ref      = serializers.CharField(required=False, allow_blank=True,
+                                         max_length=14, default='')
 
     class Meta:
         model  = MoviCont
-        fields = ['cuenta', 'observacion', 'cedula', 'centro_costo',
+        fields = ['cuenta', 'doc_ref', 'observacion', 'cedula', 'centro_costo',
                   'vr_debitos', 'vr_creditos']
 
 

@@ -134,7 +134,7 @@ export default function PlantillasPage() {
     const ult = detalles[detalles.length-1]||{};
     const nueva = {
       _new:true, item:nextItem,
-      cuenta:ult.cuenta||'', observacion:ult.observacion||'',
+      cuenta:ult.cuenta||'', doc_ref:ult.doc_ref||'', observacion:ult.observacion||'',
       tipo_mov:'D', valor:'', base:'',
       cedula:ult.cedula||'', centro_costo:ult.centro_costo||'',
       comentarios:'', doc_soporte:'',
@@ -158,6 +158,7 @@ export default function PlantillasPage() {
           plantilla:    plantActiva.id,
           item:         det.item,
           cuenta:       det.cuenta       || '',
+          doc_ref:      det.doc_ref      || '',
           observacion:  det.observacion  || '',
           tipo_mov:     det.tipo_mov     || 'D',
           valor:        det.valor        || '',
@@ -219,7 +220,7 @@ export default function PlantillasPage() {
   );
 
   const countDig = p => (p.detalles||[]).reduce((acc,d)=>
-    acc+[d.cuenta,d.observacion,d.cedula,d.centro_costo,d.valor]
+    acc+[d.cuenta,d.doc_ref,d.observacion,d.cedula,d.centro_costo,d.valor]
        .filter(v=>esDig(v)).length,0);
 
   return (
@@ -425,11 +426,12 @@ export default function PlantillasPage() {
                 {loadingDet ? <div className="p-4"><Spinner/></div> : (
                   <div className="table-responsive">
                     <table className="table table-sm table-bordered mb-0 align-middle"
-                      style={{minWidth:820}}>
+                      style={{minWidth:930}}>
                       <thead className="table-dark sticky-top">
                         <tr>
                           <th style={{width:64}} className="text-center">#</th>
                           <th style={{width:120}}>Cuenta</th>
+                          <th style={{width:110}}>Doc. Ref</th>
                           <th style={{width:200}}>Observación</th>
                           <th style={{width:100}} className="text-center">Tipo mov.</th>
                           <th style={{width:130}} className="text-end">Valor</th>
@@ -440,7 +442,7 @@ export default function PlantillasPage() {
                       </thead>
                       <tbody>
                         {detalles.length===0&&(
-                          <tr><td colSpan={8} className="text-center text-muted py-5">
+                          <tr><td colSpan={9} className="text-center text-muted py-5">
                             Sin líneas — haz clic en "Agregar línea"
                           </td></tr>
                         )}
@@ -493,6 +495,12 @@ export default function PlantillasPage() {
                                     {cuentas.map(c=><option key={c.id} value={c.codigo}>{c.descripcion}</option>)}
                                   </datalist>
                                 </div>
+                              </td>
+                              <td>
+                                <input className="form-control form-control-sm font-monospace"
+                                  maxLength={8}
+                                  value={det.doc_ref||''} placeholder="Ref / DIGITE"
+                                  onChange={e=>upd(det.item,'doc_ref',e.target.value)}/>
                               </td>
                               <td>
                                 <input className="form-control form-control-sm"
@@ -592,7 +600,7 @@ export default function PlantillasPage() {
                       {detalles.length>0&&(
                         <tfoot className="table-secondary small">
                           <tr>
-                            <td colSpan={3} className="text-muted px-3">
+                            <td colSpan={4} className="text-muted px-3">
                               {detalles.length} línea(s) &nbsp;|&nbsp;
                               <span className="text-info">
                                 {detalles.filter(d=>d.tipo_mov==='D').length} débitos
@@ -603,7 +611,7 @@ export default function PlantillasPage() {
                             </td>
                             <td colSpan={5} className="text-muted">
                               {detalles.filter(d=>
-                                [d.cuenta,d.observacion,d.cedula,d.centro_costo,d.valor]
+                                [d.cuenta,d.doc_ref,d.observacion,d.cedula,d.centro_costo,d.valor]
                                 .some(v=>esDig(v))).length} línea(s) con campos DIGITE
                             </td>
                           </tr>

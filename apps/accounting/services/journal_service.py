@@ -86,6 +86,7 @@ class JournalService:
         for i, linea_data in enumerate(lineas_data, start=1):
             cuenta_codigo  = str(linea_data.pop('cuenta'))
             linea_data.pop('item_comprob', None)
+            doc_ref_linea  = linea_data.pop('doc_ref', None)
             tercero_cedula = linea_data.pop('cedula', None) or linea_data.pop('tercero', None)
             cc_codigo      = linea_data.pop('centro_costo', None)
 
@@ -97,7 +98,7 @@ class JournalService:
                 item_comprob=i,
                 fecha=data['fecha'],
                 cuenta=cuenta_obj,
-                doc_ref=doc_ref,
+                doc_ref=doc_ref_linea or doc_ref,
                 doc_soporte=doc_soporte,
                 **linea_data,
             )
